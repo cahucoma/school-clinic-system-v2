@@ -1,13 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { IconCalendarEvent, IconClock, IconUser, IconStethoscope, IconLogout, IconCheck, IconCalendarPlus, IconX, IconWand, IconBell } from '@tabler/icons-react';
+import { IconCalendarEvent, IconClock, IconStethoscope, IconCheck, IconCalendarPlus, IconX, IconWand } from '@tabler/icons-react';
 import api from '../utils/api';
 import { useAuth } from '../context/auth';
 
 const StaffDashboard = () => {
     const [appointments, setAppointments] = useState([]);
     const [openSlots, setOpenSlots] = useState([]);
-    const [notifications, setNotifications] = useState([]);
-    const [showNotifications, setShowNotifications] = useState(false);
     const [selectedApt, setSelectedApt] = useState(null);
     
     // Add Slot Form State
@@ -20,8 +18,20 @@ const StaffDashboard = () => {
     const [diagnosis, setDiagnosis] = useState('');
     const [prescription, setPrescription] = useState('');
     const [notes, setNotes] = useState('');
+    const [symptoms, setSymptoms] = useState('');
+    const [clinicalObservations, setClinicalObservations] = useState('');
+    const [treatment, setTreatment] = useState('');
 
-    const { logout, user } = useAuth();
+    const { user } = useAuth();
+
+    const clearRecordForm = () => {
+        setDiagnosis('');
+        setPrescription('');
+        setNotes('');
+        setSymptoms('');
+        setClinicalObservations('');
+        setTreatment('');
+    };
     
     // Quick duration helper
     const applyDuration = (minutes) => {
@@ -45,8 +55,6 @@ const StaffDashboard = () => {
             ]);
             setAppointments(aptRes.data);
             setOpenSlots(slotRes.data);
-            const notificationResponse = await api.get('/notifications/me');
-            setNotifications(notificationResponse.data);
         } catch (error) {
             console.error("Failed to fetch dashboard data:", error);
         }
@@ -65,13 +73,14 @@ const StaffDashboard = () => {
                 appointmentId: selectedApt.appointment_id,
                 diagnosis,
                 prescription,
-                notes
+                notes,
+                symptoms,
+                clinicalObservations,
+                treatment,
             });
             alert("Appointment completed and medical record saved!");
             setSelectedApt(null);
-            setDiagnosis('');
-            setPrescription('');
-            setNotes('');
+            clearRecordForm();
             
             // Refetch
             await loadData();
@@ -107,7 +116,7 @@ const StaffDashboard = () => {
     };
 
     return (
-        <div className="min-h-screen p-4 md:p-8 max-w-7xl mx-auto flex flex-col gap-6 md:gap-8">
+        <div className="min-h-screen p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto flex flex-col gap-6 md:gap-8">
             <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center py-4 border-b border-slate-200 gap-4">
                 <div className="flex items-center gap-3">
                     <div className="p-2 md:p-3 bg-blue-100 text-blue-600 rounded-2xl">
@@ -117,57 +126,6 @@ const StaffDashboard = () => {
                         <h1 className="text-xl md:text-2xl font-semibold tracking-tight text-slate-800">Clinic Staff</h1>
                         <p className="text-xs md:text-sm text-slate-500 font-medium">Provider Portal</p>
                     </div>
-                </div>
-                
-                <div className="flex items-center gap-4 bg-white px-4 py-2 rounded-full shadow-sm border border-slate-100 w-full sm:w-auto justify-center sm:justify-start">
-                    <IconUser size={20} className="text-slate-400" />
-                    <span className="text-sm font-semibold text-slate-700">Staff Portal</span>
-                    <div className="relative">
-                        <button
-                            type="button"
-                            onClick={() => setShowNotifications((current) => !current)}
-                            className="relative p-2 text-slate-400 hover:text-blue-500 hover:bg-blue-50 rounded-full"
-                            aria-label="Notifications"
-                        >
-                            <IconBell size={20} />
-                            {notifications.some((notification) => !notification.is_read) && (
-                                <span className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white" />
-                            )}
-                        </button>
-                        {showNotifications && (
-                            <div className="absolute right-0 top-full z-50 mt-2 w-80 rounded-2xl border border-slate-100 bg-white shadow-xl">
-                                <div className="border-b border-slate-100 p-4 font-semibold text-slate-800">Notifications</div>
-                                <div className="max-h-80 overflow-y-auto">
-                                    {notifications.length === 0 ? (
-                                        <p className="p-6 text-center text-sm text-slate-500">No notifications</p>
-                                    ) : notifications.map((notification) => (
-                                        <button
-                                            type="button"
-                                            key={notification.notification_id}
-                                            onClick={async () => {
-                                                await api.put(`/notifications/${notification.notification_id}/read`);
-                                                setNotifications((current) => current.map((item) =>
-                                                    item.notification_id === notification.notification_id
-                                                        ? { ...item, is_read: true }
-                                                        : item
-                                                ));
-                                            }}
-                                            className={`block w-full border-b border-slate-50 p-4 text-left text-sm ${notification.is_read ? 'text-slate-500' : 'bg-blue-50/50 text-slate-800'}`}
-                                        >
-                                            {notification.message}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-                    </div>
-                    <button 
-                        onClick={logout}
-                        className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-colors"
-                        title="Log out"
-                    >
-                        <IconLogout size={20} />
-                    </button>
                 </div>
             </header>
 
@@ -228,7 +186,10 @@ const StaffDashboard = () => {
                                                 <div className="flex items-center gap-2">
                                                     {apt.status === 'confirmed' && (
                                                         <button 
-                                                            onClick={() => setSelectedApt(apt)}
+                                                            onClick={() => {
+                                                                clearRecordForm();
+                                                                setSelectedApt(apt);
+                                                            }}
                                                             className="flex items-center gap-1 text-sm bg-green-50 text-green-600 px-3 py-1.5 rounded-lg hover:bg-green-100 transition-colors"
                                                         >
                                                             <IconCheck size={16} /> Complete
@@ -282,15 +243,32 @@ const StaffDashboard = () => {
             {/* Completion Modal */}
             {selectedApt && (
                 <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
-                    <div className="bg-white rounded-3xl p-6 md:p-8 w-full max-w-lg shadow-xl">
-                        <h2 className="text-xl font-semibold mb-2">Complete Appointment</h2>
+                    <div className="bg-white rounded-3xl p-6 md:p-8 w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-xl">
+                        <h2 className="text-xl font-semibold mb-2">Document consultation</h2>
                         <p className="text-sm text-slate-500 mb-6">Enter medical notes for {selectedApt.student_first_name} {selectedApt.student_last_name}</p>
                         
                         <form onSubmit={handleComplete} className="flex flex-col gap-4">
                             <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">Symptoms and complaints</label>
+                                <textarea
+                                    maxLength={4000}
+                                    className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-1 focus:ring-blue-500 outline-none"
+                                    value={symptoms} onChange={e => setSymptoms(e.target.value)}
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">Clinical observations</label>
+                                <textarea
+                                    maxLength={4000}
+                                    className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-1 focus:ring-blue-500 outline-none"
+                                    value={clinicalObservations} onChange={e => setClinicalObservations(e.target.value)}
+                                />
+                            </div>
+                            <div>
                                 <label className="block text-sm font-medium text-slate-700 mb-1">Diagnosis *</label>
                                 <input 
                                     required 
+                                    maxLength={4000}
                                     className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-1 focus:ring-blue-500 outline-none" 
                                     value={diagnosis} onChange={e => setDiagnosis(e.target.value)} 
                                 />
@@ -298,19 +276,36 @@ const StaffDashboard = () => {
                             <div>
                                 <label className="block text-sm font-medium text-slate-700 mb-1">Prescription</label>
                                 <input 
+                                    maxLength={4000}
                                     className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-1 focus:ring-blue-500 outline-none" 
                                     value={prescription} onChange={e => setPrescription(e.target.value)} 
                                 />
                             </div>
                             <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">Treatment and care provided</label>
+                                <textarea
+                                    maxLength={4000}
+                                    className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-1 focus:ring-blue-500 outline-none"
+                                    value={treatment} onChange={e => setTreatment(e.target.value)}
+                                />
+                            </div>
+                            <div>
                                 <label className="block text-sm font-medium text-slate-700 mb-1">Additional Notes</label>
                                 <textarea 
+                                    maxLength={4000}
                                     className="w-full px-4 py-2 border border-slate-200 rounded-xl focus:ring-1 focus:ring-blue-500 outline-none h-24 resize-none" 
                                     value={notes} onChange={e => setNotes(e.target.value)} 
                                 ></textarea>
                             </div>
                             <div className="flex justify-end gap-3 mt-4">
-                                <button type="button" onClick={() => setSelectedApt(null)} className="px-4 py-2 text-slate-600 hover:bg-slate-50 rounded-xl font-medium transition-colors">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedApt(null);
+                                        clearRecordForm();
+                                    }}
+                                    className="px-4 py-2 text-slate-600 hover:bg-slate-50 rounded-xl font-medium transition-colors"
+                                >
                                     Cancel
                                 </button>
                                 <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 transition-colors">

@@ -8,6 +8,11 @@ const {
     isValidStudentNumber,
     isValidPassword,
 } = require('../utils/validation');
+const { writeSecurityAudit } = require('../services/securityAuditLog');
+const {
+    NOTIFICATION_TYPES,
+    createNotification,
+} = require('../services/notificationService');
 
 const APPOINTMENT_STATUSES = new Set(['pending', 'confirmed', 'rejected', 'cancelled', 'completed']);
 const APPOINTMENT_TRANSITIONS = {
@@ -23,6 +28,25 @@ function isValidScheduleRange(from, to) {
     if (!isValidIsoDate(from) || !isValidIsoDate(to) || from > to) return false;
     const rangeDays = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000;
     return rangeDays <= 366;
+}
+
+function buildAppointmentCounts(appointmentStats) {
+    const appointments = {
+        total: 0,
+        pending: 0,
+        rejected: 0,
+        completed: 0,
+        cancelled: 0,
+        confirmed: 0,
+    };
+    for (const stat of appointmentStats) {
+        if (Object.prototype.hasOwnProperty.call(appointments, stat.status)) {
+            const value = Number(stat.count || 0);
+            appointments[stat.status] = value;
+            appointments.total += value;
+        }
+    }
+    return appointments;
 }
 
 exports.getDashboardStats = async (req, res) => {
@@ -46,24 +70,11 @@ exports.getDashboardStats = async (req, res) => {
             LIMIT 5
         `);
 
-        // Format appointment stats into a key-value object
-        const appointments = {
-            total: 0,
-            pending: 0,
-            rejected: 0,
-            completed: 0,
-            cancelled: 0,
-            confirmed: 0
-        };
-
-        appointmentStats.forEach(stat => {
-            appointments[stat.status] = stat.count;
-            appointments.total += stat.count;
-        });
+        const appointments = buildAppointmentCounts(appointmentStats);
 
         res.json({
-            students: studentCount[0].count,
-            staff: staffCount[0].count,
+            students: Number(studentCount[0].count),
+            staff: Number(staffCount[0].count),
             appointments,
             recentAppointments
         });
@@ -77,9 +88,7 @@ exports.addStaff = async (req, res) => {
     const { email, password, firstName, lastName, specialization, roomNumber } = req.body || {};
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (!isValidEmail(normalizedEmail)
-        || typeof password !== 'string'
-        || password.length < 10
-        || password.length > 128
+        || !isValidPassword(password)
         || !isNonEmptyText(firstName, 100)
         || !isNonEmptyText(lastName, 100)
         || (specialization !== undefined && specialization !== null && (typeof specialization !== 'string' || specialization.length > 150))
@@ -93,15 +102,21 @@ exports.addStaff = async (req, res) => {
         connection = await pool.getConnection();
         await connection.beginTransaction();
         transactionStarted = true;
-        const hashedPassword = await bcrypt.hash(password, 10);
+        const hashedPassword = await bcrypt.hash(password, 12);
         const [userResult] = await connection.query(
             'INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)',
             [normalizedEmail, hashedPassword, 'staff']
         );
-        await connection.query(
+        const [staffResult] = await connection.query(
             'INSERT INTO staff (user_id, first_name, last_name, specialization, room_number) VALUES (?, ?, ?, ?, ?)',
             [userResult.insertId, firstName.trim(), lastName.trim(), specialization || null, roomNumber || null]
         );
+        await writeSecurityAudit(connection, {
+            actorUserId: req.user.userId,
+            action: 'staff.created',
+            targetType: 'staff',
+            targetId: staffResult.insertId,
+        });
         await connection.commit();
         transactionStarted = false;
         return res.status(201).json({ message: 'Staff member added successfully!' });
@@ -370,7 +385,7 @@ exports.updateAppointmentStatus = async (req, res) => {
             'UPDATE appointments SET status = ? WHERE appointment_id = ?',
             [status, appointmentId]
         );
-        await connection.query(`
+        const [historyResult] = await connection.query(`
             INSERT INTO appointment_history
                 (appointment_id, action, previous_status, new_status, previous_slot_id, new_slot_id, changed_by)
             VALUES (?, 'status_changed', ?, ?, ?, ?, ?)
@@ -387,16 +402,32 @@ exports.updateAppointmentStatus = async (req, res) => {
                 [appointment.slot_id, appointment.slot_id]
             );
         }
-        const messages = {
-            confirmed: 'Your appointment has been approved by the clinic.',
-            rejected: 'Your appointment was declined by the clinic.',
-            cancelled: 'Your appointment has been cancelled by the clinic.',
-            completed: 'Your appointment has been marked as completed.',
+        const notifications = {
+            confirmed: {
+                type: NOTIFICATION_TYPES.APPOINTMENT_APPROVED,
+                message: 'Your appointment has been approved by the clinic.',
+            },
+            rejected: {
+                type: NOTIFICATION_TYPES.APPOINTMENT_REJECTED,
+                message: 'Your appointment was declined by the clinic.',
+            },
+            cancelled: {
+                type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+                message: 'Your appointment has been cancelled by the clinic.',
+            },
+            completed: {
+                type: NOTIFICATION_TYPES.APPOINTMENT_COMPLETED,
+                message: 'Your appointment has been marked as completed.',
+            },
         };
-        await connection.query(
-            'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-            [appointment.student_user_id, messages[status]]
-        );
+        const notification = notifications[status];
+        await createNotification(connection, {
+            userId: appointment.student_user_id,
+            appointmentId,
+            type: notification.type,
+            message: notification.message,
+            dedupeKey: `appointment:${appointmentId}:history:${historyResult.insertId}:user:${appointment.student_user_id}`,
+        });
         await connection.commit();
         res.json({ message: 'Appointment status updated.' });
     } catch (error) {
@@ -481,7 +512,7 @@ exports.rescheduleAppointment = async (req, res) => {
                   WHERE slot_id = ? AND status IN ('pending', 'confirmed')
               )
         `, [appointment.slot_id, appointment.slot_id]);
-        await connection.query(`
+        const [historyResult] = await connection.query(`
             INSERT INTO appointment_history
                 (appointment_id, action, previous_status, new_status, previous_slot_id, new_slot_id, changed_by)
             VALUES (?, 'rescheduled', ?, ?, ?, ?, ?)
@@ -493,10 +524,13 @@ exports.rescheduleAppointment = async (req, res) => {
             newSlotId,
             req.user.userId,
         ]);
-        await connection.query(
-            'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-            [appointment.student_user_id, 'Your appointment has been rescheduled by the clinic.']
-        );
+        await createNotification(connection, {
+            userId: appointment.student_user_id,
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULED,
+            message: 'Your appointment has been rescheduled by the clinic.',
+            dedupeKey: `appointment:${appointmentId}:history:${historyResult.insertId}:user:${appointment.student_user_id}`,
+        });
 
         await connection.commit();
         return res.json({ message: 'Appointment rescheduled successfully.' });
@@ -558,6 +592,13 @@ exports.updateSettings = async (req, res) => {
                 ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)
             `, [settingKey, settingValue, req.user.userId]);
         }
+        await writeSecurityAudit(connection, {
+            actorUserId: req.user.userId,
+            action: 'clinic.settings_updated',
+            targetType: 'clinic_settings',
+            targetId: null,
+            metadata: { changedSettings: Object.keys(values) },
+        });
         await connection.commit();
         return res.json({ message: 'Clinic appointment settings updated.' });
     } catch (error) {
@@ -682,12 +723,17 @@ exports.reviewRescheduleRequest = async (req, res) => {
             'UPDATE reschedule_requests SET status = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP WHERE request_id = ?',
             [decision, req.user.userId, requestId]
         );
-        await connection.query(
-            'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-            [request.student_user_id, decision === 'approved'
+        await createNotification(connection, {
+            userId: request.student_user_id,
+            appointmentId: request.appointment_id,
+            type: decision === 'approved'
+                ? NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULED
+                : NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULE_REJECTED,
+            message: decision === 'approved'
                 ? 'Your reschedule request was approved.'
-                : 'Your reschedule request was rejected.']
-        );
+                : 'Your reschedule request was rejected.',
+            dedupeKey: `appointment:${request.appointment_id}:reschedule-request:${requestId}:decision:${decision}:user:${request.student_user_id}`,
+        });
         await connection.commit();
         return res.json({ message: decision === 'approved' ? 'Reschedule request approved.' : 'Reschedule request rejected.' });
     } catch (error) {
@@ -837,10 +883,16 @@ exports.createStudent = async (req, res) => {
             "INSERT INTO users (email, password_hash, role, account_status) VALUES (?, ?, 'student', 'active')",
             [normalizedEmail, passwordHash]
         );
-        await connection.query(
+        const [studentResult] = await connection.query(
             'INSERT INTO students (user_id, student_number, first_name, last_name, dob, contact_number) VALUES (?, ?, ?, ?, ?, ?)',
             [userResult.insertId, studentNumber.trim(), firstName.trim(), lastName.trim(), dob, contactNumber?.trim() || null]
         );
+        await writeSecurityAudit(connection, {
+            actorUserId: req.user.userId,
+            action: 'student.created',
+            targetType: 'student',
+            targetId: studentResult.insertId,
+        });
         await connection.commit();
         return res.status(201).json({ message: 'Student account created successfully.' });
     } catch (error) {
@@ -904,6 +956,12 @@ exports.updateStudent = async (req, res) => {
             contactNumber?.trim() || null,
             studentId,
         ]);
+        await writeSecurityAudit(connection, {
+            actorUserId: req.user.userId,
+            action: 'student.profile_updated',
+            targetType: 'student',
+            targetId: studentId,
+        });
         await connection.commit();
         return res.json({ message: 'Student account updated successfully.' });
     } catch (error) {
@@ -941,6 +999,13 @@ exports.setStudentStatus = async (req, res) => {
             'UPDATE users SET account_status = ? WHERE user_id = ?',
             [status, students[0].user_id]
         );
+        await writeSecurityAudit(connection, {
+            actorUserId: req.user.userId,
+            action: 'student.status_changed',
+            targetType: 'student',
+            targetId: studentId,
+            metadata: { status },
+        });
         await connection.commit();
         return res.json({
             message: status === 'active' ? 'Student account activated.' : 'Student account deactivated.',
@@ -1028,30 +1093,48 @@ exports.setAccountStatus = async (req, res) => {
     if (userId === req.user.userId && status === 'inactive') {
         return res.status(400).json({ message: 'You cannot deactivate your own account.' });
     }
+    let connection;
     try {
-        const [users] = await pool.query(
-            'SELECT role FROM users WHERE user_id = ? LIMIT 1',
+        connection = await pool.getConnection();
+        await connection.beginTransaction();
+        const [users] = await connection.query(
+            'SELECT role, account_status FROM users WHERE user_id = ? FOR UPDATE',
             [userId]
         );
         if (users.length === 0) {
+            await connection.rollback();
             return res.status(404).json({ message: 'Account not found.' });
         }
-        if (users[0].role === 'admin' && status === 'inactive') {
-            const [[adminCount]] = await pool.query(
-                "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND account_status = 'active'"
+        if (users[0].role === 'admin' && users[0].account_status === 'active' && status === 'inactive') {
+            const [activeAdmins] = await connection.query(
+                "SELECT user_id FROM users WHERE role = 'admin' AND account_status = 'active' FOR UPDATE"
             );
-            if (Number(adminCount.count) <= 1) {
+            if (activeAdmins.length <= 1) {
+                await connection.rollback();
                 return res.status(409).json({ message: 'At least one active administrator must remain.' });
             }
         }
-        await pool.query(
+        await connection.query(
             'UPDATE users SET account_status = ? WHERE user_id = ?',
             [status, userId]
         );
+        if (users[0].account_status !== status) {
+            await writeSecurityAudit(connection, {
+                actorUserId: req.user.userId,
+                action: 'account.status_changed',
+                targetType: 'account',
+                targetId: userId,
+                metadata: { from: users[0].account_status, to: status },
+            });
+        }
+        await connection.commit();
         return res.json({ message: status === 'active' ? 'Account activated.' : 'Account deactivated.' });
     } catch (error) {
+        if (connection) await connection.rollback();
         console.error('Account status error:', error);
         return res.status(500).json({ message: 'Unable to update account status.' });
+    } finally {
+        if (connection) connection.release();
     }
 };
 
@@ -1078,10 +1161,10 @@ exports.updateAccountRole = async (req, res) => {
             return res.status(404).json({ message: 'Account not found.' });
         }
         if (users[0].role === 'admin' && role !== 'admin') {
-            const [[adminCount]] = await connection.query(
-                "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND account_status = 'active'"
+            const [activeAdmins] = await connection.query(
+                "SELECT user_id FROM users WHERE role = 'admin' AND account_status = 'active' FOR UPDATE"
             );
-            if (Number(adminCount.count) <= 1) {
+            if (activeAdmins.length <= 1) {
                 await connection.rollback();
                 return res.status(409).json({ message: 'At least one active administrator must remain.' });
             }
@@ -1110,7 +1193,17 @@ exports.updateAccountRole = async (req, res) => {
                 });
             }
         }
+        const previousRole = users[0].role;
         await connection.query('UPDATE users SET role = ? WHERE user_id = ?', [role, userId]);
+        if (previousRole !== role) {
+            await writeSecurityAudit(connection, {
+                actorUserId: req.user.userId,
+                action: 'account.role_changed',
+                targetType: 'account',
+                targetId: userId,
+                metadata: { from: previousRole, to: role },
+            });
+        }
         await connection.commit();
         return res.json({ message: 'Account role updated successfully.' });
     } catch (error) {
@@ -1124,3 +1217,4 @@ exports.updateAccountRole = async (req, res) => {
 
 exports.canTransitionAppointmentStatus = canTransitionAppointmentStatus;
 exports.isValidScheduleRange = isValidScheduleRange;
+exports.buildAppointmentCounts = buildAppointmentCounts;

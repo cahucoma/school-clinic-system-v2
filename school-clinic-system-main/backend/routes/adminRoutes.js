@@ -1,9 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const adminController = require('../controllers/adminController');
+const reportController = require('../controllers/reportController');
 const { verifyToken, verifyRole } = require('../middleware/authMiddleware');
 
 router.get('/stats', verifyToken, verifyRole(['admin']), adminController.getDashboardStats);
+router.get('/reports', verifyToken, verifyRole(['admin']), reportController.getReports);
 router.post('/staff', verifyToken, verifyRole(['admin']), adminController.addStaff);
 router.get('/staff', verifyToken, verifyRole(['admin']), adminController.getStaff);
 router.get('/appointments', verifyToken, verifyRole(['admin']), adminController.getAppointments);

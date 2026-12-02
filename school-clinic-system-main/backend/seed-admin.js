@@ -1,12 +1,12 @@
 const pool = require('./config/db');
-const { DEFAULT_ADMIN_EMAIL, ensureDefaultAdmin } = require('./services/defaultAdmin');
+const { ensureDefaultAdmin } = require('./services/defaultAdmin');
 
 async function seedAdmin() {
     try {
         const result = await ensureDefaultAdmin();
         console.log(
             result.created
-                ? `Admin seeded successfully: ${DEFAULT_ADMIN_EMAIL}`
+                ? 'Default administrator account seeded successfully.'
                 : 'No changes were needed.'
         );
     } catch (error) {

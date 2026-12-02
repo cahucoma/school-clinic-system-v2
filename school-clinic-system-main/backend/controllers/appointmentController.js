@@ -1,5 +1,10 @@
 const pool = require('../config/db');
 const { isValidIsoDate, isValidTimeRange, isNonEmptyText } = require('../utils/validation');
+const {
+    NOTIFICATION_TYPES,
+    createNotification,
+    notifyActiveAdmins,
+} = require('../services/notificationService');
 
 async function getClinicSettings(connection = pool) {
     const [rows] = await connection.query(
@@ -137,10 +142,11 @@ exports.bookAppointment = async (req, res) => {
             throw error;
         }
 
-        await connection.query(
+        const [appointmentResult] = await connection.query(
             'INSERT INTO appointments (student_id, slot_id, reason) VALUES (?, ?, ?)',
             [studentId, parsedSlotId, reason.trim()]
         );
+        const appointmentId = appointmentResult.insertId;
 
         const [updateResult] = await connection.query(
             `UPDATE time_slots SET is_booked = TRUE
@@ -164,14 +170,27 @@ exports.bookAppointment = async (req, res) => {
             LIMIT 1
         `, [studentId, parsedSlotId]);
         if (staffAndStudent.length > 0) {
-            await connection.query(
-                'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-                [staffAndStudent[0].student_user_id, 'Your clinic appointment request has been submitted.']
-            );
-            await connection.query(
-                'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-                [staffAndStudent[0].staff_user_id, 'A new student appointment request has been received.']
-            );
+            const eventKey = `appointment:${appointmentId}:requested`;
+            await createNotification(connection, {
+                userId: staffAndStudent[0].student_user_id,
+                appointmentId,
+                type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+                message: 'Your clinic appointment request has been submitted.',
+                dedupeKey: `${eventKey}:user:${staffAndStudent[0].student_user_id}`,
+            });
+            await createNotification(connection, {
+                userId: staffAndStudent[0].staff_user_id,
+                appointmentId,
+                type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+                message: 'A new student appointment request has been received.',
+                dedupeKey: `${eventKey}:user:${staffAndStudent[0].staff_user_id}`,
+            });
+            await notifyActiveAdmins(connection, {
+                appointmentId,
+                type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+                message: 'A new appointment request needs review.',
+                dedupeKey: eventKey,
+            });
         }
 
         await connection.commit();
@@ -266,7 +285,7 @@ exports.cancelByStudent = async (req, res) => {
                )`,
             [appointments[0].slot_id, appointments[0].slot_id]
         );
-        await connection.query(`
+        const [historyResult] = await connection.query(`
             INSERT INTO appointment_history
                 (appointment_id, action, previous_status, new_status, previous_slot_id, new_slot_id, changed_by)
             VALUES (?, 'status_changed', ?, 'cancelled', ?, ?, ?)
@@ -285,15 +304,28 @@ exports.cancelByStudent = async (req, res) => {
             LIMIT 1
         `, [appointments[0].slot_id]);
         if (staffUsers.length > 0) {
-            await connection.query(
-                'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-                [staffUsers[0].staff_user_id, 'A student has cancelled an appointment.']
-            );
+            await createNotification(connection, {
+                userId: staffUsers[0].staff_user_id,
+                appointmentId,
+                type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+                message: 'A student has cancelled an appointment.',
+                dedupeKey: `appointment:${appointmentId}:cancelled:${historyResult.insertId}:user:${staffUsers[0].staff_user_id}`,
+            });
         }
-        await connection.query(
-            'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-            [req.user.userId, 'Your appointment has been cancelled.']
-        );
+        const eventKey = `appointment:${appointmentId}:cancelled:${historyResult.insertId}`;
+        await createNotification(connection, {
+            userId: req.user.userId,
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+            message: 'Your appointment has been cancelled.',
+            dedupeKey: `${eventKey}:user:${req.user.userId}`,
+        });
+        await notifyActiveAdmins(connection, {
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+            message: 'A student cancelled an appointment.',
+            dedupeKey: eventKey,
+        });
         await connection.commit();
         return res.json({ message: 'Appointment cancelled successfully.' });
     } catch (error) {
@@ -378,11 +410,25 @@ exports.requestReschedule = async (req, res) => {
             return res.status(409).json({ message: 'The requested schedule is no longer available.' });
         }
 
-        await connection.query(`
+        const [requestResult] = await connection.query(`
             INSERT INTO reschedule_requests
                 (appointment_id, requested_slot_id, reason, status, requested_by)
             VALUES (?, ?, ?, 'pending', ?)
         `, [appointmentId, requestedSlotId, reason || null, req.user.userId]);
+        const eventKey = `appointment:${appointmentId}:reschedule-request:${requestResult.insertId}`;
+        await createNotification(connection, {
+            userId: req.user.userId,
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULE_REQUESTED,
+            message: 'Your appointment reschedule request has been submitted.',
+            dedupeKey: `${eventKey}:user:${req.user.userId}`,
+        });
+        await notifyActiveAdmins(connection, {
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULE_REQUESTED,
+            message: 'A student requested an appointment reschedule.',
+            dedupeKey: eventKey,
+        });
         await connection.commit();
         return res.status(201).json({ message: 'Reschedule request submitted for approval.' });
     } catch (error) {
@@ -566,7 +612,7 @@ exports.cancelByStaff = async (req, res) => {
             'UPDATE appointments SET status = "cancelled" WHERE appointment_id = ?',
             [appointmentId]
         );
-        await connection.query(`
+        const [historyResult] = await connection.query(`
             INSERT INTO appointment_history
                 (appointment_id, action, previous_status, new_status, previous_slot_id, new_slot_id, changed_by)
             VALUES (?, 'status_changed', ?, 'cancelled', ?, ?, ?)
@@ -595,10 +641,20 @@ exports.cancelByStaff = async (req, res) => {
             JOIN staff sf ON t.staff_id = sf.staff_id
             WHERE a.appointment_id = ? AND sf.user_id = ?
         `, [appointmentId, req.user.userId]);
-        await connection.query(
-            'INSERT INTO notifications (user_id, message) VALUES (?, ?)',
-            [appointmentData[0].student_user_id, 'Your appointment was cancelled by clinic staff.']
-        );
+        const eventKey = `appointment:${appointmentId}:cancelled:${historyResult.insertId}`;
+        await createNotification(connection, {
+            userId: appointmentData[0].student_user_id,
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+            message: 'Your appointment was cancelled by clinic staff.',
+            dedupeKey: `${eventKey}:user:${appointmentData[0].student_user_id}`,
+        });
+        await notifyActiveAdmins(connection, {
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
+            message: 'Clinic staff cancelled an appointment.',
+            dedupeKey: eventKey,
+        });
 
         await connection.commit();
         return res.json({ message: 'Appointment cancelled and student notified' });

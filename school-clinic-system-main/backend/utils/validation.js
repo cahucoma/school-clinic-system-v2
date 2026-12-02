@@ -33,6 +33,12 @@ function isNonEmptyText(value, maxLength) {
         && value.trim().length <= maxLength;
 }
 
+function isValidMedicalText(value, maxLength, required = false) {
+    if (value === undefined || value === null) return !required;
+    if (typeof value !== 'string' || value.trim().length > maxLength) return false;
+    return !required || value.trim().length > 0;
+}
+
 function isValidStudentNumber(value) {
     return typeof value === 'string'
         && value.trim().length >= 3
@@ -54,6 +60,7 @@ module.exports = {
     isValidTime,
     isValidTimeRange,
     isNonEmptyText,
+    isValidMedicalText,
     isValidStudentNumber,
     isValidPassword,
 };

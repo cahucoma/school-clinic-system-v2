@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { IconCalendarEvent, IconClock, IconUser, IconStethoscope, IconLogout, IconSettings, IconBell, IconX } from '@tabler/icons-react';
+import { IconCalendarEvent, IconClock, IconUser, IconStethoscope, IconSettings, IconX } from '@tabler/icons-react';
 import api from '../utils/api';
 import { useAuth } from '../context/auth';
 
@@ -9,9 +9,6 @@ const Dashboard = () => {
     const [slotsError, setSlotsError] = useState('');
     const [appointments, setAppointments] = useState([]);
     const [appointmentsError, setAppointmentsError] = useState('');
-    const [records, setRecords] = useState([]);
-    const [notifications, setNotifications] = useState([]);
-    const [showNotifications, setShowNotifications] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const [contactNumber, setContactNumber] = useState('');
     const [profilePictureFile, setProfilePictureFile] = useState(null);
@@ -29,7 +26,7 @@ const Dashboard = () => {
     const [showPasswordForm, setShowPasswordForm] = useState(false);
     const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
     const [passwordSaving, setPasswordSaving] = useState(false);
-    const { logout, user } = useAuth();
+    const { user } = useAuth();
     
     const fetchSlots = async () => {
         try {
@@ -56,24 +53,6 @@ const Dashboard = () => {
     };
 
     useEffect(() => {
-        const fetchRecords = async () => {
-            try {
-                const response = await api.get('/students/me/medical-history');
-                setRecords(response.data);
-            } catch (error) {
-                console.error("Failed to fetch records:", error);
-            }
-        };
-
-        const fetchNotifications = async () => {
-            try {
-                const response = await api.get(`/notifications/me`);
-                setNotifications(response.data);
-            } catch (error) {
-                console.error("Failed to fetch notifications:", error);
-            }
-        };
-
         const fetchProfile = async () => {
             try {
                 const response = await api.get(`/students/me`);
@@ -95,14 +74,8 @@ const Dashboard = () => {
         fetchSlots();
         if (user?.role === 'student') {
             fetchAppointments();
-            fetchRecords();
-            fetchNotifications();
             fetchProfile();
             fetchRescheduleRequests();
-            
-            // Poll for notifications every 5 seconds
-            const interval = setInterval(fetchNotifications, 5000);
-            return () => clearInterval(interval);
         }
     }, [user?.role, user?.userId]);
 
@@ -194,21 +167,10 @@ const Dashboard = () => {
         }
     };
 
-    const unreadCount = notifications.filter(n => !n.is_read).length;
-
-    const handleMarkAsRead = async (id) => {
-        try {
-            await api.put(`/notifications/${id}/read`);
-            setNotifications(notifications.map(n => n.notification_id === id ? {...n, is_read: true} : n));
-        } catch (error) {
-            console.error('Failed to mark notification as read:', error);
-        }
-    };
-
     return (
-        <div className="min-h-screen p-4 md:p-8 max-w-7xl mx-auto flex flex-col gap-6 md:gap-8">
+        <div className="min-h-screen p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto flex flex-col gap-6 md:gap-8">
             <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center py-4 border-b border-slate-200 gap-4 relative">
-                <div className="flex items-center gap-6 p-6">
+                <div className="flex items-center gap-4 py-2 sm:gap-6">
                     <div className="relative h-20 w-20 rounded-2xl bg-blue-100 flex items-center justify-center text-blue-600 shadow-sm border border-blue-200 overflow-hidden">
                         {profile?.profile_picture_url ? (
                             <img src={profile.profile_picture_url} alt="Profile" className="object-cover h-full w-full" />
@@ -228,49 +190,11 @@ const Dashboard = () => {
                     </div>
                 </div>
                 
-                <div className="flex items-center gap-4 bg-white px-4 py-2 rounded-full shadow-sm border border-slate-100 w-full sm:w-auto justify-center sm:justify-start">
+                <div className="flex items-center gap-3 bg-white px-3 py-2 rounded-full shadow-sm border border-slate-100 w-full sm:w-auto justify-center sm:justify-start">
                     <IconUser size={20} className="text-slate-400" />
                     <span className="text-sm font-semibold text-slate-700">
                         {user?.role === 'staff' ? 'Staff Portal' : 'Student Portal'}
                     </span>
-                    
-                    <div className="relative">
-                        <button 
-                            onClick={() => setShowNotifications(!showNotifications)}
-                            className="p-2 text-slate-400 hover:text-blue-500 hover:bg-blue-50 rounded-full transition-colors relative"
-                            title="Notifications"
-                        >
-                            <IconBell size={20} />
-                            {unreadCount > 0 && (
-                                <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full ring-2 ring-white"></span>
-                            )}
-                        </button>
-                        
-                        {/* Notifications Dropdown */}
-                        {showNotifications && (
-                            <div className="absolute top-full mt-2 right-0 w-80 bg-white rounded-2xl shadow-xl border border-slate-100 z-50 overflow-hidden">
-                                <div className="p-4 border-b border-slate-100">
-                                    <h3 className="font-semibold text-slate-800">Notifications</h3>
-                                </div>
-                                <div className="max-h-80 overflow-y-auto">
-                                    {notifications.length === 0 ? (
-                                        <div className="p-6 text-center text-slate-500 text-sm">No notifications</div>
-                                    ) : (
-                                        notifications.map(n => (
-                                            <div 
-                                                key={n.notification_id} 
-                                                onClick={() => !n.is_read && handleMarkAsRead(n.notification_id)}
-                                                className={`p-4 border-b border-slate-50 cursor-pointer transition-colors ${n.is_read ? 'opacity-60' : 'bg-blue-50/50 hover:bg-blue-50'}`}
-                                            >
-                                                <p className="text-sm text-slate-700">{n.message}</p>
-                                                <p className="text-xs text-slate-400 mt-1">{new Date(n.created_at).toLocaleDateString()}</p>
-                                            </div>
-                                        ))
-                                    )}
-                                </div>
-                            </div>
-                        )}
-                    </div>
 
                     <button 
                         onClick={() => setShowSettings(true)}
@@ -278,13 +202,6 @@ const Dashboard = () => {
                         title="Settings"
                     >
                         <IconSettings size={20} />
-                    </button>
-                    <button 
-                        onClick={logout}
-                        className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-colors"
-                        title="Log out"
-                    >
-                        <IconLogout size={20} />
                     </button>
                 </div>
             </header>
@@ -420,43 +337,13 @@ const Dashboard = () => {
 
                 {/* Right Column - Status/Info Section */}
                 <aside className="w-full lg:w-80 flex flex-col gap-6">
-                    <div className="bg-gradient-to-br from-blue-600 to-blue-800 rounded-3xl p-6 text-white shadow-lg relative overflow-hidden flex-1 min-h-[300px]">
-                        <IconStethoscope size={120} className="absolute -bottom-6 -right-6 text-blue-500 opacity-20 rotate-12" />
-                        <h2 className="text-xl font-semibold mb-4 relative z-10">Medical History</h2>
-                        
-                        <div className="relative z-10 flex flex-col gap-4 mt-6">
-                            {!Array.isArray(records) || records.length === 0 ? (
-                                <div className="text-blue-100 text-sm">
-                                    <p className="mb-2">No medical records found.</p>
-                                    <p>Your appointment history and doctor's notes will appear here.</p>
-                                </div>
-                            ) : (
-                                <div className="flex flex-col gap-4 overflow-y-auto max-h-[500px] pr-2 custom-scrollbar">
-                                    {records.map(record => (
-                                        <div key={record.record_id} className="bg-white/10 backdrop-blur-md rounded-2xl p-4 border border-white/20">
-                                            <p className="text-xs text-blue-200 font-medium mb-1">
-                                                {new Date(record.slot_date).toLocaleDateString()} • Dr. {record.staff_last_name}
-                                            </p>
-                                            <h3 className="font-semibold text-lg mb-2">{record.diagnosis}</h3>
-                                            
-                                            {record.prescription && (
-                                                <div className="mb-2">
-                                                    <p className="text-xs text-blue-200 uppercase tracking-wider font-semibold mb-0.5">Prescription</p>
-                                                    <p className="text-sm bg-white/10 rounded-lg px-2 py-1 inline-block">{record.prescription}</p>
-                                                </div>
-                                            )}
-                                            
-                                            {record.notes && (
-                                                <div>
-                                                    <p className="text-xs text-blue-200 uppercase tracking-wider font-semibold mb-0.5">Notes</p>
-                                                    <p className="text-sm text-blue-50 leading-relaxed">{record.notes}</p>
-                                                </div>
-                                            )}
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
+                    <div className="rounded-3xl border border-blue-100 bg-white p-6 shadow-sm">
+                        <IconStethoscope size={32} className="mb-4 text-blue-600" />
+                        <h2 className="text-lg font-semibold text-slate-800">Clinic care</h2>
+                        <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                            Confidential medical records are available to authorized clinic personnel only.
+                            Contact the clinic if you need assistance with your records.
+                        </p>
                     </div>
                 </aside>
                 

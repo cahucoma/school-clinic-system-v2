@@ -18,6 +18,12 @@ test('MCP queries reject writes, multiple statements, and private fields', async
         'SELECT user_id FROM users; DROP TABLE users',
         'SELECT email FROM users',
         'SELECT diagnosis FROM medical_records',
+        'SELECT symptoms FROM medical_records',
+        'SELECT clinical_observations FROM medical_records',
+        'SELECT treatment FROM medical_records',
+        'SELECT created_at FROM medical_records',
+        'SELECT actor_user_id FROM medical_record_audit',
+        'SELECT action FROM medical_record_audit',
         'SELECT user_id FROM users LIMIT 1000',
     ]) {
         assert.throws(() => validateReadOnlyQuery(sql));
@@ -27,7 +33,21 @@ test('MCP queries reject writes, multiple statements, and private fields', async
 test('MCP table previews redact private result columns', async () => {
     const { redactPrivateColumns } = await loadSecurityHelpers();
     assert.deepEqual(
-        redactPrivateColumns([{ email: 'person@example.edu', role: 'student' }]),
-        [{ email: '[REDACTED]', role: 'student' }],
+        redactPrivateColumns([{
+            email: 'person@example.edu',
+            symptoms: 'private symptom',
+            clinical_observations: 'private observation',
+            treatment: 'private treatment',
+            student_id: 17,
+            role: 'student',
+        }]),
+        [{
+            email: '[REDACTED]',
+            symptoms: '[REDACTED]',
+            clinical_observations: '[REDACTED]',
+            treatment: '[REDACTED]',
+            student_id: '[REDACTED]',
+            role: 'student',
+        }],
     );
 });

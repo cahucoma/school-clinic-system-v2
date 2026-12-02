@@ -2,14 +2,17 @@ import axios from 'axios';
 
 const api = axios.create({
     baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5000/api',
+    withCredentials: true,
 });
 
-// Add a request interceptor to attach the JWT token to every request
 api.interceptors.request.use(
     (config) => {
-        const token = localStorage.getItem('token');
-        if (token) {
-            config.headers.Authorization = `Bearer ${token}`;
+        const method = (config.method || 'get').toLowerCase();
+        if (!['get', 'head', 'options'].includes(method)) {
+            const csrfCookie = document.cookie.match(/(?:^|; )(?:__Host-clinic_csrf|clinic_csrf)=([^;]*)/);
+            if (csrfCookie) {
+                config.headers['X-CSRF-Token'] = decodeURIComponent(csrfCookie[1]);
+            }
         }
         return config;
     },

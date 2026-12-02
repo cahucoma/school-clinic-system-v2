@@ -13,7 +13,6 @@ import { redactPrivateColumns, validateReadOnlyQuery } from "./mcp-security.mjs"
 
 const ALLOWED_TABLES = [
   "appointments",
-  "medical_records",
   "notifications",
   "staff",
   "students",
@@ -22,7 +21,6 @@ const ALLOWED_TABLES = [
 ];
 const PREVIEW_ORDER_COLUMNS = {
   appointments: "appointment_id",
-  medical_records: "record_id",
   notifications: "notification_id",
   staff: "staff_id",
   students: "student_id",
@@ -63,7 +61,7 @@ server.tool(
   {
     table_name: z
       .enum(ALLOWED_TABLES)
-      .describe("Ngalan sa table (e.g., students, appointments, medical_records)"),
+      .describe("Ngalan sa table (e.g., students, appointments, notifications)"),
   },
   async ({ table_name }) => {
     try {

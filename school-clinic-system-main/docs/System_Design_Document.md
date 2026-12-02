@@ -14,9 +14,11 @@
 - Administrator
 
 **Key Use Cases:**
-- **Student**: Register, Login, View Open Slots, Book Appointment, View Medical Records, Receive Notifications.
-- **Staff**: Login, Manage Availability (Create/Cancel Slots), View Appointments, Complete Appointments, Write Medical Records.
-- **Admin**: Login, View System Analytics, Add New Staff Members.
+- **Student**: Register, Login, View Open Slots, Book Appointment, Receive and manage in-app appointment notifications.
+- **Staff**: Login, Manage Availability (Create/Cancel Slots), View Appointments, Complete Appointments, Search patient profiles and confidential medical histories, Write and update appointment-linked medical records, Receive request/cancellation notifications.
+- **Admin**: Login, View System Analytics, Add New Staff Members, Review appointment/reschedule requests through in-app notifications.
+
+Medical records are available only to authenticated staff accounts. Student and administrator roles do not receive clinical-record access. Record creation/updates and sensitive administrative changes are audited; reads of medical history are not separately logged in the current implementation. The clinic must also maintain the organizational privacy practices required by the Philippine Data Privacy Act of 2012.
 
 ![Use Case Diagram Placeholder](./images/use-case-diagram.png)
 

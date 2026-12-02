@@ -7,41 +7,47 @@ export const AuthProvider = ({ children }) => {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        const token = localStorage.getItem('token');
-        const role = localStorage.getItem('role');
-        const userId = localStorage.getItem('userId');
-        
-        if (token && role && userId) {
-            setUser({ token, role, userId });
-        }
-        setLoading(false);
-
+        let isActive = true;
+        localStorage.removeItem('token');
+        localStorage.removeItem('role');
+        localStorage.removeItem('userId');
         const handleExpiredSession = () => setUser(null);
         window.addEventListener('clinic:auth-expired', handleExpiredSession);
-        return () => window.removeEventListener('clinic:auth-expired', handleExpiredSession);
+        api.get('/auth/csrf')
+            .then(() => api.get('/auth/me'))
+            .then(({ data }) => {
+                if (isActive) setUser(data);
+            })
+            .catch((error) => {
+                if (error.response?.status !== 401) {
+                    console.error('Unable to verify the current clinic session.');
+                }
+            })
+            .finally(() => {
+                if (isActive) setLoading(false);
+            });
+        return () => {
+            isActive = false;
+            window.removeEventListener('clinic:auth-expired', handleExpiredSession);
+        };
     }, []);
 
     const login = async (email, password) => {
+        await api.get('/auth/csrf');
         const response = await api.post('/auth/login', { email, password });
-        const { token, role, userId } = response.data;
-        
-        localStorage.setItem('token', token);
-        localStorage.setItem('role', role);
-        localStorage.setItem('userId', userId);
-        
-        setUser({ token, role, userId });
+        const { role, userId } = response.data;
+        setUser({ role, userId });
         return response.data;
     };
 
     const register = async (userData) => {
+        await api.get('/auth/csrf');
         const response = await api.post('/auth/register', userData);
         return response.data;
     };
 
-    const logout = () => {
-        localStorage.removeItem('token');
-        localStorage.removeItem('role');
-        localStorage.removeItem('userId');
+    const logout = async () => {
+        await api.post('/auth/logout');
         setUser(null);
     };
 

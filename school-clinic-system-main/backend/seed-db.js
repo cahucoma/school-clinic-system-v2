@@ -1,34 +1,47 @@
 const mysql = require('mysql2/promise');
 require('dotenv').config({ path: './.env' });
 const bcrypt = require('bcryptjs');
+const { validateDatabaseEnvironment, getDatabaseTlsOptions } = require('./config/security');
+const { isValidEmail, isValidPassword } = require('./utils/validation');
 
 async function seedDatabase() {
+    if (process.env.NODE_ENV === 'production' || process.env.ENABLE_DEMO_SEED !== 'true') {
+        throw new Error('Demo seeding is disabled. Explicitly enable it only in a local or isolated test environment.');
+    }
+    validateDatabaseEnvironment();
+    const email = process.env.DEMO_STAFF_EMAIL?.trim().toLowerCase();
+    const password = process.env.DEMO_STAFF_PASSWORD;
+    if (!isValidEmail(email) || !isValidPassword(password)) {
+        throw new Error('Set DEMO_STAFF_EMAIL and DEMO_STAFF_PASSWORD to valid, unique demo credentials.');
+    }
+
+    let connection;
     try {
-        console.log("Connecting to MySQL to seed data...");
-        const connection = await mysql.createConnection({
-            host: process.env.DB_HOST || 'localhost',
-            user: process.env.DB_USER || 'root',
-            password: process.env.DB_PASSWORD || '',
-            database: process.env.DB_NAME || 'schoolclinic_db',
+        connection = await mysql.createConnection({
+            host: process.env.DB_HOST,
+            user: process.env.DB_USER,
+            password: process.env.DB_PASSWORD,
+            database: process.env.DB_NAME,
+            ...getDatabaseTlsOptions(),
         });
         
-        console.log("Checking for existing staff...");
-        const [existing] = await connection.query("SELECT * FROM users WHERE email = 'doctor@clinic.com'");
+        const [existing] = await connection.query(
+            'SELECT user_id FROM users WHERE email = ? LIMIT 1',
+            [email]
+        );
         if (existing.length > 0) {
-            console.log("Dummy staff already exists.");
+            console.log('Demo staff account already exists.');
         } else {
-            // Insert User
-            const hash = await bcrypt.hash('password123', 10);
+            const hash = await bcrypt.hash(password, 12);
             const [userRes] = await connection.query(
                 "INSERT INTO users (email, password_hash, role) VALUES (?, ?, 'staff')",
-                ['doctor@clinic.com', hash]
+                [email, hash]
             );
             const userId = userRes.insertId;
 
-            // Insert Staff
             const [staffRes] = await connection.query(
-                "INSERT INTO staff (user_id, first_name, last_name, specialization, room_number) VALUES (?, 'John', 'Smith', 'General Physician', 'Room 101')",
-                [userId]
+                'INSERT INTO staff (user_id, first_name, last_name, specialization, room_number) VALUES (?, ?, ?, ?, ?)',
+                [userId, 'Demo', 'Clinician', 'General Physician', 'Clinic']
             );
             const staffId = staffRes.insertId;
 
@@ -49,12 +62,13 @@ async function seedDatabase() {
                     slot
                 );
             }
-            console.log("Dummy staff and slots inserted!");
+            console.log('Demo staff and time slots inserted.');
         }
-
-        await connection.end();
-    } catch (err) {
-        console.error("Seed execution failed:", err.message);
+    } finally {
+        if (connection) await connection.end();
     }
 }
-seedDatabase();
+seedDatabase().catch((error) => {
+    console.error('Demo seed failed:', error.message);
+    process.exitCode = 1;
+});

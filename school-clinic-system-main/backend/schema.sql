@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
     profile_picture_url VARCHAR(255) DEFAULT NULL,
     account_status ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
     password_changed_at TIMESTAMP NULL DEFAULT NULL,
+    auth_version INT UNSIGNED NOT NULL DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -69,19 +70,63 @@ CREATE TABLE IF NOT EXISTS medical_records (
     diagnosis TEXT NOT NULL,
     prescription TEXT,
     notes TEXT,
+    symptoms TEXT,
+    clinical_observations TEXT,
+    treatment TEXT,
+    created_by INT DEFAULT NULL,
+    updated_by INT DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NULL DEFAULT NULL,
     FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id) ON DELETE RESTRICT,
-    FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE
+    FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE,
+    CONSTRAINT fk_medical_records_created_by
+        FOREIGN KEY (created_by) REFERENCES users(user_id) ON DELETE SET NULL,
+    CONSTRAINT fk_medical_records_updated_by
+        FOREIGN KEY (updated_by) REFERENCES users(user_id) ON DELETE SET NULL,
+    INDEX idx_medical_records_student_created (student_id, created_at)
+);
+
+CREATE TABLE IF NOT EXISTS medical_record_audit (
+    audit_id INT AUTO_INCREMENT PRIMARY KEY,
+    record_id INT NOT NULL,
+    action ENUM('created', 'updated') NOT NULL,
+    actor_user_id INT NOT NULL,
+    changed_fields JSON DEFAULT NULL,
+    occurred_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (record_id) REFERENCES medical_records(record_id) ON DELETE CASCADE,
+    FOREIGN KEY (actor_user_id) REFERENCES users(user_id) ON DELETE RESTRICT,
+    INDEX idx_medical_record_audit_record (record_id, occurred_at)
+);
+
+CREATE TABLE IF NOT EXISTS security_audit_log (
+    audit_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    actor_user_id INT DEFAULT NULL,
+    action VARCHAR(80) NOT NULL,
+    target_type VARCHAR(50) NOT NULL,
+    target_id BIGINT UNSIGNED DEFAULT NULL,
+    metadata JSON DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (actor_user_id) REFERENCES users(user_id) ON DELETE SET NULL,
+    INDEX idx_security_audit_actor_time (actor_user_id, created_at),
+    INDEX idx_security_audit_target_time (target_type, target_id, created_at)
 );
 
 -- 7. Notifications Table
 CREATE TABLE IF NOT EXISTS notifications (
     notification_id INT AUTO_INCREMENT PRIMARY KEY,
     user_id INT NOT NULL,
+    appointment_id INT DEFAULT NULL,
+    type VARCHAR(50) NOT NULL DEFAULT 'general',
     message TEXT NOT NULL,
     is_read BOOLEAN DEFAULT FALSE,
+    read_at TIMESTAMP NULL DEFAULT NULL,
+    dedupe_key VARCHAR(191) DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_notifications_appointment
+        FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id) ON DELETE SET NULL,
+    UNIQUE KEY uq_notifications_dedupe_key (dedupe_key),
+    INDEX idx_notifications_user_read (user_id, is_read, created_at)
 );
 
 -- 8. Appointment History (admin status changes and reschedules)

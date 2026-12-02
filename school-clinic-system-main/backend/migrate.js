@@ -1,14 +1,99 @@
 const mysql = require('mysql2/promise');
 require('dotenv').config({ path: './.env' });
+const { validateDatabaseEnvironment, getDatabaseTlsOptions } = require('./config/security');
 
 async function migrate() {
     try {
+        validateDatabaseEnvironment();
+        const hasMigrationCredentials = Boolean(process.env.DB_MIGRATION_USER || process.env.DB_MIGRATION_PASSWORD);
+        if (hasMigrationCredentials
+            && (!process.env.DB_MIGRATION_USER || !process.env.DB_MIGRATION_PASSWORD)) {
+            throw new Error('Both DB_MIGRATION_USER and DB_MIGRATION_PASSWORD must be configured together.');
+        }
+        if (process.env.NODE_ENV === 'production' && !hasMigrationCredentials) {
+            throw new Error('Production migrations require a dedicated DB_MIGRATION_USER and DB_MIGRATION_PASSWORD.');
+        }
         const pool = mysql.createPool({
-            host: process.env.DB_HOST || 'localhost',
-            user: process.env.DB_USER || 'root',
-            password: process.env.DB_PASSWORD || '',
-            database: process.env.DB_NAME || 'schoolclinic_db',
+            host: process.env.DB_HOST,
+            user: process.env.DB_MIGRATION_USER || process.env.DB_USER,
+            password: process.env.DB_MIGRATION_PASSWORD || process.env.DB_PASSWORD,
+            database: process.env.DB_NAME,
+            ...getDatabaseTlsOptions(),
         });
+
+        const [medicalRecordColumns] = await pool.query('SHOW COLUMNS FROM medical_records');
+        const medicalRecordColumnNames = medicalRecordColumns.map((column) => column.Field);
+        const medicalRecordAdditions = [
+            ['symptoms', 'TEXT NULL'],
+            ['clinical_observations', 'TEXT NULL'],
+            ['treatment', 'TEXT NULL'],
+            ['created_by', 'INT NULL'],
+            ['updated_by', 'INT NULL'],
+            ['updated_at', 'TIMESTAMP NULL DEFAULT NULL'],
+        ];
+        for (const [columnName, definition] of medicalRecordAdditions) {
+            if (!medicalRecordColumnNames.includes(columnName)) {
+                await pool.query(`ALTER TABLE medical_records ADD COLUMN ${columnName} ${definition}`);
+            }
+        }
+
+        const [medicalRecordConstraints] = await pool.query(`
+            SELECT CONSTRAINT_NAME
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'medical_records'
+        `);
+        const medicalRecordConstraintNames = medicalRecordConstraints.map((constraint) => constraint.CONSTRAINT_NAME);
+        if (!medicalRecordConstraintNames.includes('fk_medical_records_created_by')) {
+            await pool.query(`
+                ALTER TABLE medical_records
+                ADD CONSTRAINT fk_medical_records_created_by
+                FOREIGN KEY (created_by) REFERENCES users(user_id) ON DELETE SET NULL
+            `);
+        }
+        if (!medicalRecordConstraintNames.includes('fk_medical_records_updated_by')) {
+            await pool.query(`
+                ALTER TABLE medical_records
+                ADD CONSTRAINT fk_medical_records_updated_by
+                FOREIGN KEY (updated_by) REFERENCES users(user_id) ON DELETE SET NULL
+            `);
+        }
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS medical_record_audit (
+                audit_id INT AUTO_INCREMENT PRIMARY KEY,
+                record_id INT NOT NULL,
+                action ENUM('created', 'updated') NOT NULL,
+                actor_user_id INT NOT NULL,
+                changed_fields JSON DEFAULT NULL,
+                occurred_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (record_id) REFERENCES medical_records(record_id) ON DELETE CASCADE,
+                FOREIGN KEY (actor_user_id) REFERENCES users(user_id) ON DELETE RESTRICT,
+                INDEX idx_medical_record_audit_record (record_id, occurred_at)
+            )
+        `);
+        const [medicalRecordAuditColumns] = await pool.query('SHOW COLUMNS FROM medical_record_audit');
+        if (!medicalRecordAuditColumns.some((column) => column.Field === 'changed_fields')) {
+            await pool.query('ALTER TABLE medical_record_audit ADD COLUMN changed_fields JSON NULL AFTER actor_user_id');
+        }
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS security_audit_log (
+                audit_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                actor_user_id INT DEFAULT NULL,
+                action VARCHAR(80) NOT NULL,
+                target_type VARCHAR(50) NOT NULL,
+                target_id BIGINT UNSIGNED DEFAULT NULL,
+                metadata JSON DEFAULT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (actor_user_id) REFERENCES users(user_id) ON DELETE SET NULL,
+                INDEX idx_security_audit_actor_time (actor_user_id, created_at),
+                INDEX idx_security_audit_target_time (target_type, target_id, created_at)
+            )
+        `);
+        const [medicalRecordIndexes] = await pool.query('SHOW INDEX FROM medical_records');
+        if (!medicalRecordIndexes.some((index) => index.Key_name === 'idx_medical_records_student_created')) {
+            await pool.query(
+                'CREATE INDEX idx_medical_records_student_created ON medical_records (student_id, created_at)'
+            );
+        }
 
         await pool.query(`
             CREATE TABLE IF NOT EXISTS notifications (
@@ -20,6 +105,32 @@ async function migrate() {
                 FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
             )
         `);
+
+        const [notificationColumns] = await pool.query('SHOW COLUMNS FROM notifications');
+        const notificationColumnNames = notificationColumns.map((column) => column.Field);
+        const notificationAdditions = [
+            ['appointment_id', 'INT NULL'],
+            ['type', "VARCHAR(50) NOT NULL DEFAULT 'general'"],
+            ['read_at', 'TIMESTAMP NULL DEFAULT NULL'],
+            ['dedupe_key', 'VARCHAR(191) NULL'],
+        ];
+        for (const [columnName, definition] of notificationAdditions) {
+            if (!notificationColumnNames.includes(columnName)) {
+                await pool.query(`ALTER TABLE notifications ADD COLUMN ${columnName} ${definition}`);
+            }
+        }
+        const [notificationConstraints] = await pool.query(`
+            SELECT CONSTRAINT_NAME
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notifications'
+        `);
+        if (!notificationConstraints.some((constraint) => constraint.CONSTRAINT_NAME === 'fk_notifications_appointment')) {
+            await pool.query(`
+                ALTER TABLE notifications
+                ADD CONSTRAINT fk_notifications_appointment
+                FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id) ON DELETE SET NULL
+            `);
+        }
 
         await pool.query(`
             CREATE TABLE IF NOT EXISTS appointment_history (
@@ -73,6 +184,9 @@ async function migrate() {
             await pool.query(
                 'CREATE INDEX idx_notifications_user_read ON notifications (user_id, is_read, created_at)'
             );
+        }
+        if (!notificationIndexes.some((index) => index.Key_name === 'uq_notifications_dedupe_key')) {
+            await pool.query('CREATE UNIQUE INDEX uq_notifications_dedupe_key ON notifications (dedupe_key)');
         }
 
         const [indexes] = await pool.query('SHOW INDEX FROM appointments');
@@ -146,6 +260,11 @@ async function migrate() {
         if (!userColumns.some((column) => column.Field === 'password_changed_at')) {
             await pool.query(
                 'ALTER TABLE users ADD COLUMN password_changed_at TIMESTAMP NULL DEFAULT NULL AFTER account_status'
+            );
+        }
+        if (!userColumns.some((column) => column.Field === 'auth_version')) {
+            await pool.query(
+                'ALTER TABLE users ADD COLUMN auth_version INT UNSIGNED NOT NULL DEFAULT 0 AFTER password_changed_at'
             );
         }
         await pool.query(

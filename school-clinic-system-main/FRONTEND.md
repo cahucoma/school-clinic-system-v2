@@ -32,8 +32,9 @@ frontend/
 
 ### 1. Authentication Flow (`AuthContext.jsx`)
 We use React Context to globally manage the user's authentication state. 
-- When a user logs in, the backend returns a JSON Web Token (JWT).
-- This token is saved to the browser's `localStorage`.
+- The backend sets the JWT in a Secure-in-production, HttpOnly, SameSite cookie; the JWT is not returned to JavaScript or stored in `localStorage`.
+- On startup, `AuthContext` restores the current role and user ID through the authenticated `/auth/me` endpoint.
+- Mutating API requests attach a CSRF header matching the CSRF cookie; the backend also checks the request origin.
 - The `AuthContext` provides the current `user` object to any component that needs it.
 
 ### 2. Protected Routing (`App.jsx`)
@@ -43,13 +44,10 @@ We built a custom `<ProtectedRoute>` component that wraps around our sensitive r
 - If they do not have permission, it redirects them to the appropriate portal.
 
 ### 3. API Interceptor (`utils/api.js`)
-We configured Axios to automatically attach the JWT token to the `Authorization` header of *every* outgoing request. This ensures that the backend securely recognizes the logged-in user without us needing to manually attach the token in every single file.
+Axios sends session cookies and adds the CSRF header on unsafe requests. The session cookie is HttpOnly, so browser JavaScript cannot read or attach the JWT directly.
 
 ### 4. Light and dark themes (`ThemeContext.jsx`, `index.css`)
 The shared `ThemeProvider` applies the selected theme across all routes, and the global `ThemeToggle` is available on authentication and dashboard pages. Light mode is the first-visit default; the selected mode is saved in `localStorage` under `school-clinic-theme`. `index.html` restores the theme before React renders, while shared Tailwind color tokens and CSS variables provide consistent dark surfaces, text, borders, form controls, and chart tooltips.
 
 ## How to Run Locally
-1. Open a terminal and navigate to the frontend folder: `cd frontend`
-2. Install dependencies: `npm install`
-3. Start the Vite development server: `npm run dev`
-4. Visit `http://localhost:5173` in your browser.
+Run `npm install`, `npm run lint`, `npm run build`, and `npm run dev` from `frontend`. The client defaults to `http://localhost:5000/api`; set `VITE_API_URL` at build time for another API origin. Never put secrets in Vite environment variables because they are compiled into public assets. See the [installation guide](./INSTALLATION.md) and [environment reference](./ENVIRONMENT.md).

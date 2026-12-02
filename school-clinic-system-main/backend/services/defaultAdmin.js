@@ -1,10 +1,16 @@
 const bcrypt = require('bcryptjs');
 const pool = require('../config/db');
+const { isValidEmail, isValidPassword } = require('../utils/validation');
 
-const DEFAULT_ADMIN_EMAIL = process.env.DEFAULT_ADMIN_EMAIL || 'admin@clinic.com';
+const DEFAULT_ADMIN_EMAIL = typeof process.env.DEFAULT_ADMIN_EMAIL === 'string'
+    ? process.env.DEFAULT_ADMIN_EMAIL.trim().toLowerCase()
+    : '';
 const DEFAULT_ADMIN_PASSWORD = process.env.DEFAULT_ADMIN_PASSWORD;
 
 async function findDefaultAdmin() {
+    if (!isValidEmail(DEFAULT_ADMIN_EMAIL)) {
+        throw new Error('Set DEFAULT_ADMIN_EMAIL to a valid administrator email address.');
+    }
     const [users] = await pool.query(
         'SELECT user_id, role FROM users WHERE email = ? LIMIT 1',
         [DEFAULT_ADMIN_EMAIL]
@@ -18,20 +24,18 @@ async function ensureDefaultAdmin() {
 
     if (existingUser) {
         if (existingUser.role !== 'admin') {
-            throw new Error(
-                `The default admin email (${DEFAULT_ADMIN_EMAIL}) is already assigned to a non-admin account.`
-            );
+            throw new Error('The configured default administrator email is assigned to a non-admin account.');
         }
 
-        console.log(`Default admin already exists: ${DEFAULT_ADMIN_EMAIL}`);
+        console.log('Default administrator account already exists.');
         return { created: false, userId: existingUser.user_id };
     }
 
-    if (typeof DEFAULT_ADMIN_PASSWORD !== 'string' || DEFAULT_ADMIN_PASSWORD.length < 12) {
-        throw new Error('Set DEFAULT_ADMIN_PASSWORD to a unique password with at least 12 characters before creating the first admin.');
+    if (!isValidPassword(DEFAULT_ADMIN_PASSWORD) || DEFAULT_ADMIN_PASSWORD.length < 12) {
+        throw new Error('Set DEFAULT_ADMIN_PASSWORD to a unique strong password with at least 12 characters.');
     }
 
-    const hashedPassword = await bcrypt.hash(DEFAULT_ADMIN_PASSWORD, 10);
+    const hashedPassword = await bcrypt.hash(DEFAULT_ADMIN_PASSWORD, 12);
 
     try {
         const [result] = await pool.query(
@@ -39,7 +43,7 @@ async function ensureDefaultAdmin() {
             [DEFAULT_ADMIN_EMAIL, hashedPassword, 'admin']
         );
 
-        console.log(`Default admin created: ${DEFAULT_ADMIN_EMAIL}`);
+        console.log('Default administrator account created.');
         return { created: true, userId: result.insertId };
     } catch (error) {
         // Another server instance may have created the account between the
@@ -47,7 +51,7 @@ async function ensureDefaultAdmin() {
         if (error.code === 'ER_DUP_ENTRY') {
             const concurrentlyCreatedUser = await findDefaultAdmin();
             if (concurrentlyCreatedUser?.role === 'admin') {
-                console.log(`Default admin already exists: ${DEFAULT_ADMIN_EMAIL}`);
+                console.log('Default administrator account already exists.');
                 return { created: false, userId: concurrentlyCreatedUser.user_id };
             }
         }

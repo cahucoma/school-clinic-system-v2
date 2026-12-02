@@ -1,57 +1,19 @@
-# Deployment Proof Portfolio
+# Deployment Evidence Portfolio
 
-*(Note to Student: This document is meant to be exported as a PDF once you paste your screenshots into it)*
+## Current status
 
-## 1. GitHub Repository
-**Repository URL:** [Insert your GitHub URL here]
+No AWS/cloud resources or production deployment were provisioned or verified during the QA work. Do not fabricate screenshots, claim deployed infrastructure, or display public application access unless those resources are genuinely created and authorized. Use [QA-TEST-REPORT.md](../QA-TEST-REPORT.md) for verified evidence and [DEPLOYMENT.md](../DEPLOYMENT.md) for prerequisites.
 
----
+## Evidence checklist for a future authorized deployment
 
-## 2. IAM Roles & Least Privilege
-**Screenshot Required:**
-- Take a screenshot of your AWS IAM Console showing the `EC2-S3-CloudWatch-Access` role.
-- Ensure the attached policies (S3 access, CloudWatch access) are visible.
+Capture evidence only after the institution approves and deploys an isolated or production environment. Redact account identifiers, public IPs, hostnames where sensitive, student information, medical details, access tokens, and secrets.
 
-*(Insert Image Here)*
+- **Repository and release:** commit/tag, dependency versions, and build/test output.
+- **Network controls:** security group rules showing only intended HTTPS ingress and private application/database paths.
+- **Identity and secrets:** least-privilege application role and secret-manager policy, with secret values hidden.
+- **Database:** availability, encryption/TLS, backup policy, and migration outcome without exposing student rows.
+- **Application:** HTTPS domain, successful health checks, session/CSRF behavior, and role-based workflows using synthetic test accounts.
+- **Monitoring and recovery:** alert configuration and a successful isolated restore drill with timestamp and measured recovery duration.
+- **Privacy governance:** school approval, responsible DPO/IT contacts, retention and incident-response procedures; do not include confidential policy or personal data in a public portfolio.
 
----
-
-## 3. Running EC2 Instances
-**Screenshot Required:**
-- Take a screenshot of the AWS EC2 Dashboard showing your running instances (`t2.micro`).
-- Make sure the "Instance State" shows as "Running" and the Status Checks are "2/2 checks passed".
-
-*(Insert Image Here)*
-
----
-
-## 4. Working Database (RDS)
-**Screenshot Required:**
-- Take a screenshot of your Amazon RDS Dashboard showing the MySQL instance in the "Available" state.
-- Include a second screenshot of your local SQL client (e.g., phpMyAdmin, DBeaver) connected to the RDS endpoint, showing the 7 created tables (`users`, `appointments`, etc.).
-
-*(Insert Image Here)*
-
----
-
-## 5. Object Storage (S3)
-**Screenshot Required:**
-- Take a screenshot of your S3 Bucket containing an uploaded file (e.g., a profile picture or test document).
-
-*(Insert Image Here)*
-
----
-
-## 6. Monitoring (CloudWatch Metrics)
-**Screenshot Required:**
-- Take a screenshot of a CloudWatch Dashboard or Metric Graph showing CPU Utilization for your EC2 instance over the last 1 hour.
-
-*(Insert Image Here)*
-
----
-
-## 7. Public Application Access
-**Screenshot Required:**
-- Take a screenshot of the React application running in your browser, with the public ALB DNS URL (or EC2 Public IPv4 DNS) clearly visible in the browser's address bar.
-
-*(Insert Image Here)*
+If deployment has not occurred, present the capstone demo and local QA results as such. Follow [CAPSTONE-DEFENSE-GUIDE.md](../CAPSTONE-DEFENSE-GUIDE.md) and do not describe the deployment checklist as completed.

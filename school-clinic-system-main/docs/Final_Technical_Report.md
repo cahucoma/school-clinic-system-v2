@@ -1,51 +1,62 @@
 # Final Technical Report
-## CSBC 252: Introduction to Cloud Computing - Capstone Project
 
-**Project Title:** School Clinic Appointment System
-**Group Name:** [Insert Group Name]
-**Date:** [Insert Date]
+## Project
 
----
+**Title:** School Clinic Appointment System
+**Group:** [Insert group name]
+**Date:** [Insert submission date]
 
-## 1. Executive Summary
-The School Clinic Appointment System is a cloud-native web application designed to streamline the process of booking and managing medical appointments between students and clinic staff. 
+## 1. Executive summary
 
-## 2. Problem Statement
-Many educational institutions rely on manual, paper-based processes for managing clinic visits, leading to lost medical records, long waiting times, and scheduling conflicts. Our target users are university students needing medical attention and the clinical staff providing care.
+The School Clinic Appointment System is a web application for student clinic appointment scheduling, clinic staff consultation documentation, in-app notifications, and role-restricted administrative analytics. It is implemented with a React/Vite frontend, Express/Node.js backend, and MySQL database.
 
-## 3. Development Lifecycle
-- **Frontend**: Developed using React, Vite, and Tailwind CSS.
-- **Backend**: Developed using Node.js and Express.js, implementing a RESTful API.
-- **Database**: Designed a normalized MySQL relational database schema.
+This report describes the implemented code and tests actually run. No cloud environment was provisioned, no production deployment occurred, and production readiness has not been certified.
 
-## 4. Cloud Architecture Details
-*(Detail how you used each AWS service as required by the rubric)*
+## 2. Problem and scope
 
-### 4.1 IAM (Identity and Access Management)
-We created a custom IAM role (`EC2-S3-CloudWatch-Access`) to ensure our EC2 instances follow the principle of least privilege, granting them only the permissions needed to upload files to S3 and send logs to CloudWatch.
+The system provides a digital workflow for appointment requests, clinic scheduling, consultation records, notifications, and aggregate appointment reporting. It is intended to support—not replace—qualified clinic personnel. It does not provide automated diagnoses or treatment recommendations.
 
-### 4.2 Amazon EC2 & Security Groups
-The application is hosted on `t2.micro` instances. Security groups were configured to ensure that SSH (Port 22) is restricted, HTTP (Port 80) is open for web traffic, and the database port (3306) is completely isolated from the public internet, only accepting traffic from the EC2 instances.
+The system handles sensitive information. A school must determine its lawful basis, privacy notice, access governance, retention, incident response, and vendor obligations before using real student or health information under the Philippine Data Privacy Act of 2012. This report is not a legal compliance certification.
 
-### 4.3 Amazon RDS
-We provisioned a managed MySQL database using Amazon RDS to handle data persistence, ensuring high availability, automated backups, and scalability.
+## 3. Architecture
 
-### 4.4 Amazon S3
-To handle file uploads (e.g., student profile pictures and medical documents), we integrated Amazon S3, ensuring that heavy static assets do not consume EC2 block storage.
+- **Frontend:** React, Vite, Tailwind CSS, Axios, React Router, and Recharts.
+- **Backend:** Node.js and Express REST API, using MySQL2, Zod validation, bcryptjs, signed session tokens in HttpOnly cookies, CSRF/origin protection, and request rate limits.
+- **Database:** MySQL relational schema for users, students, clinic staff, time slots, appointments, medical records, audit events, notifications, and clinic settings.
+- **Deployment:** Local developer environment only for this QA cycle. The suggested private-network/HTTPS production topology is in [DEPLOYMENT.md](../DEPLOYMENT.md); it is not deployed infrastructure.
 
-### 4.5 Amazon CloudWatch
-We utilized CloudWatch to monitor the CPU utilization of our EC2 instances and the active database connections of our RDS instance to maintain system health.
+## 4. Privacy and security controls
 
-## 5. Implementation Hurdles
-*(Note to Student: Write a paragraph here about a challenge you faced. For example, configuring the CORS policy between the frontend and backend, or securely injecting the RDS Endpoint URL into the EC2 environment variables.)*
+- Role checks and server-side authorization protect clinic-staff medical-record routes and administrator reporting routes.
+- Medical records are provider-scoped for updates. Student and administrator roles do not receive clinical-record access.
+- Authentication uses HttpOnly, SameSite cookies and CSRF/origin checks; the browser client does not store bearer tokens in local storage.
+- Input validation, parameterized MySQL queries, rate limits, and session-version checks are used in relevant routes.
+- Sensitive administrative actions and medical-record create/update actions are audited. Clinical values are not copied into medical audit metadata. Medical-record reads are not separately audited in the current implementation.
+- Reports and notification routes are role/owner scoped and minimize returned fields.
+- Database migration, backup, restore, and cloud deployment were not executed as part of this test cycle.
 
-## 6. Testing Validation
-We performed functional testing by:
-1. Registering a new student and verifying the MySQL database insertion.
-2. Logging in as an Admin to create Staff accounts.
-3. Successfully booking and cancelling appointments to test the transaction rollbacks and notification triggers.
+## 5. Verification results
 
-## 7. Future Expansion Scope
-In the future, this system could be expanded by:
-- Integrating Amazon SES (Simple Email Service) to send actual email notifications to students when appointments are cancelled.
-- Implementing an Amazon ElastiCache (Redis) layer to speed up the fetching of available time slots.
+The recorded results are in [QA-TEST-REPORT.md](../QA-TEST-REPORT.md). At the time of this report:
+
+- Backend automated tests: 38 passed, 0 failed.
+- Frontend lint and production build: passed.
+- Backend and frontend production dependency audits: 0 known advisories.
+- Configured database connectivity smoke test: `SELECT 1` passed; no student or medical rows were selected.
+- Local API root smoke test: HTTP 200.
+- Responsive visual checks: Login and Register pages passed at 390, 768, and 1440 px in light and dark themes (12 combinations).
+- Authorization, notification, report/export, and validation tests primarily use test doubles/fixtures. Full account-based and appointment lifecycle browser E2E workflows remain outstanding.
+
+## 6. Known limitations and remaining work
+
+1. Run the E2E scenarios in [CAPSTONE-DEFENSE-GUIDE.md](../CAPSTONE-DEFENSE-GUIDE.md) on an isolated synthetic-data database.
+2. Verify migrations and a backup/restore drill on a disposable staging copy.
+3. Test authenticated pages at mobile, tablet, and desktop sizes in both themes.
+4. Validate TLS, secure cookies, CORS, trusted proxy configuration, and monitoring in the actual deployment topology.
+5. Have the school privacy officer and IT/security owner review access controls, retention, privacy notice, incident response, and operational procedures.
+
+Until these items are completed and accepted, the system is **not certified production-ready**. Do not present unverified cloud resources, full E2E checks, or legal compliance as completed.
+
+## 7. Capstone demonstration
+
+Use synthetic accounts and records only. Follow [CAPSTONE-DEFENSE-GUIDE.md](../CAPSTONE-DEFENSE-GUIDE.md) and report the limitations in this document and the QA report accurately.

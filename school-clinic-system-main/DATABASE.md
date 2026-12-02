@@ -1,67 +1,38 @@
-# Database Architecture & Guide 🗄️
+# Database Architecture and Setup
 
-The database is built on **MySQL** and follows a heavily normalized, relational structure designed to maintain data integrity and support complex queries.
+The application uses MySQL. The canonical initial schema is [backend/schema.sql](./backend/schema.sql); [backend/migrate.js](./backend/migrate.js) contains additive upgrades for existing installations.
 
-## Schema Overview
+## Tables
 
-The database (`schoolclinic_db`) consists of 8 interconnected tables:
+| Table | Purpose |
+|---|---|
+| `users` | Login identity, role, account status, password hash, and authentication version. |
+| `students` | Student profile linked to a user. |
+| `staff` | Clinic staff profile linked to a user. |
+| `time_slots` | Provider availability and appointment slot state. |
+| `appointments` | Student booking, assigned slot, reason, and current status. |
+| `appointment_history` | Status and reschedule history with actor and old/new slot references. |
+| `reschedule_requests` | Student reschedule request and admin decision. |
+| `medical_records` | Appointment-linked consultation and clinical documentation. |
+| `medical_record_audit` | Creator/editor actions and changed field names; clinical text is not copied into audit metadata. |
+| `security_audit_log` | Sensitive account, profile, role/status, password, and clinic-settings events. |
+| `notifications` | Per-user in-app message, read state, type, and deduplication key. |
+| `clinic_settings` | Clinic operating hours and appointment configuration. |
 
-### 1. `users`
-The core identity table. Every person who logs into the system (Student, Staff, Admin) has a row here.
-- Handles authentication (`email`, `password_hash`).
-- Defines the authorization level (`role`).
+Foreign keys and unique/index constraints support integrity and search. Medical records are not exposed through student routes or administrator reports.
 
-### 2. `students` & 3. `staff`
-These tables store the specific profile details for the different roles.
-- They both have a Foreign Key (`user_id`) pointing back to the `users` table.
-- `students` stores `student_number`, `dob`, etc.
-- `staff` stores `specialization`, `room_number`, etc.
+## Fresh local database
 
-### 4. `time_slots`
-Manages a doctor's availability.
-- Links to the `staff` table via `staff_id`.
-- Stores the date and time blocks.
-- Contains an `is_booked` boolean flag to prevent double-booking.
-- Appointment slots are locked during booking; staff schedule creation checks for time overlaps.
+1. Create a new local database and a dedicated runtime account. Keep DDL privileges in a separate migrator account; see [INSTALLATION.md](./INSTALLATION.md).
+2. Execute `backend/schema.sql` against the fresh database using a local schema administrator.
+3. Configure `DB_HOST`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` in a private `backend/.env`.
+4. Run `npm run migrate` from `backend` using the migrator account for the one-off operation.
+5. Start with `npm start`; never use production data for a capstone demo.
 
-### 5. `appointments`
-The central transactional table linking students to doctors.
-- Links to `students` (`student_id`).
-- Links to `time_slots` (`slot_id`).
-- Manages the state of the visit (`status`: pending, confirmed, rejected, completed, cancelled).
-- Cancelled appointments remain in the history while future cancelled/declined slots can be booked again.
-- Admin reschedules retain their previous and new slot references in `appointment_history`.
+## Existing databases and preservation
 
-### 6. `medical_records`
-Created by doctors upon completing an appointment.
-- Links to the `appointments` table (`appointment_id`).
-- Links to the `students` table (`student_id`).
-- Stores the `diagnosis`, `prescription`, and `notes`.
+The migration checks for schema changes and retains existing appointment, student, medical-record, and notification rows. It may add columns/indexes and update appointment status definitions; it also removes the old unique index on `appointments.slot_id` so cancelled slots can be reused while appointment history remains. Take a verified backup and test the migration on an isolated copy before any deployment. Do not run migration or restore commands against production as part of a defense demo.
 
-### 7. `notifications`
-Stores real-time alerts for users.
-- Links to the `users` table (`user_id`).
-- Driven heavily by the Appointment cancellation workflow.
+## Safe connection check
 
-### 8. `appointment_history`
-An append-only audit trail for administrator appointment changes.
-- Records status transitions and rescheduling events.
-- Links each event to its appointment, previous/new time slots, and the admin user who made the change.
-
-## Entity Relationship Summary
-- A **User** can be exactly one **Student** OR one **Staff**.
-- A **Staff** member can have many **Time Slots**.
-- A **Student** can book many **Appointments**.
-- An **Appointment** belongs to exactly one **Time Slot**.
-- An **Appointment** can result in exactly one **Medical Record**.
-- A **User** can receive many **Notifications**.
-- An **Appointment** can have many **Appointment History** entries.
-
-## Execution and Setup
-To initialize this database on a new machine:
-1. Open your MySQL client (e.g., MySQL Workbench, DBeaver, or command line).
-2. Connect to your local or cloud MySQL instance.
-3. Open the `backend/schema.sql` file.
-4. Execute the entire file. It is written idempotently (`IF NOT EXISTS`), so it is safe to run multiple times.
-
-For an existing database, run `npm run migrate` from the backend directory. This additive migration creates `appointment_history`, adds the rejected status when needed, removes only the unique index on `appointments.slot_id`, keeps all existing records, and retains a normal index for appointment lookups and the foreign key.
+From `backend`, `node test-db.js` checks configured database connectivity and lists schema metadata (not row data). Use it only when the environment is known to target a local/staging database. The automated QA smoke test used only `SELECT 1`; it did not read student or health records.

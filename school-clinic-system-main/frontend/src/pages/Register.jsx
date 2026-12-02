@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/auth';
 import { IconStethoscope, IconEye, IconEyeOff } from '@tabler/icons-react';
+import ThemeToggle from '../components/ThemeToggle';
 
 const Register = () => {
     const [formData, setFormData] = useState({
@@ -38,10 +39,11 @@ const Register = () => {
     };
 
     return (
-        <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-4">
-            <div className="w-full max-w-md bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
+        <div className="auth-page min-h-screen bg-slate-50 flex flex-col justify-center items-center p-4">
+            <ThemeToggle />
+            <div className="auth-card w-full max-w-md bg-white p-8 rounded-3xl shadow-sm border border-slate-100">
                 <div className="flex flex-col items-center mb-8">
-                    <div className="p-3 bg-blue-100 text-blue-600 rounded-2xl mb-4">
+                    <div className="auth-brand-icon p-3 rounded-2xl mb-4">
                         <IconStethoscope size={32} stroke={1.5} />
                     </div>
                     <h2 className="text-2xl font-semibold text-slate-800">Create Account</h2>

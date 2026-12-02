@@ -3,14 +3,16 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import { AuthProvider } from './context/AuthContext';
 import { useAuth } from './context/auth';
 import ThemeProvider from './context/ThemeContext';
-import ThemeToggle from './components/ThemeToggle';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const StaffDashboard = lazy(() => import('./pages/StaffDashboard'));
+const MedicalRecords = lazy(() => import('./pages/MedicalRecords'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 const AppointmentSchedule = lazy(() => import('./pages/AppointmentSchedule'));
 const AccountManagement = lazy(() => import('./pages/AccountManagement'));
+const AdminReports = lazy(() => import('./pages/AdminReports'));
 const AdminLayout = lazy(() => import('./components/AdminLayout'));
+const PortalLayout = lazy(() => import('./components/PortalLayout'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 
@@ -29,7 +31,6 @@ function App() {
     <ThemeProvider>
       <AuthProvider>
         <Router>
-          <ThemeToggle />
           <Suspense fallback={<div className="min-h-screen flex items-center justify-center text-slate-500" role="status">Loading page...</div>}>
             <Routes>
               <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -39,7 +40,7 @@ function App() {
                 path="/dashboard"
                 element={
                   <ProtectedRoute allowedRoles={['student']}>
-                    <Dashboard />
+                    <PortalLayout><Dashboard /></PortalLayout>
                   </ProtectedRoute>
                 }
               />
@@ -47,7 +48,15 @@ function App() {
                 path="/staff-dashboard"
                 element={
                   <ProtectedRoute allowedRoles={['staff']}>
-                    <StaffDashboard />
+                    <PortalLayout><StaffDashboard /></PortalLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/staff/records"
+                element={
+                  <ProtectedRoute allowedRoles={['staff']}>
+                    <PortalLayout><MedicalRecords /></PortalLayout>
                   </ProtectedRoute>
                 }
               />
@@ -64,6 +73,14 @@ function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin']}>
                     <AdminLayout><AppointmentSchedule /></AdminLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/reports"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <AdminLayout><AdminReports /></AdminLayout>
                   </ProtectedRoute>
                 }
               />

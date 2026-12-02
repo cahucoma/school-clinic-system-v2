@@ -1,4 +1,5 @@
-const PRIVATE_COLUMNS = /\b(password_hash|email|profile_picture_url|student_number|dob|contact_number|diagnosis|prescription|notes|message|reason)\b/i;
+const PRIVATE_COLUMNS = /\b(password_hash|email|profile_picture_url|student_number|student_id|dob|contact_number|diagnosis|prescription|notes|symptoms|clinical_observations|treatment|created_by|updated_by|actor_user_id|record_id|message|reason)\b/i;
+const PRIVATE_TABLES = /\bmedical_records?\b|\bmedical_record_audit\b/i;
 const UNSAFE_SQL = /\b(insert|update|delete|drop|alter|create|replace|truncate|grant|revoke|call|into|outfile|dumpfile|sleep|benchmark|load_file|get_lock|release_lock)\b|\bfor\s+update\b|\block\b/i;
 
 export function validateReadOnlyQuery(sql) {
@@ -10,7 +11,8 @@ export function validateReadOnlyQuery(sql) {
   if (!/^select\b/i.test(cleaned)
       || /[;#]|--|\/\*/.test(cleaned)
       || UNSAFE_SQL.test(cleaned)
-      || PRIVATE_COLUMNS.test(cleaned)) {
+      || PRIVATE_COLUMNS.test(cleaned)
+      || PRIVATE_TABLES.test(cleaned)) {
     throw new Error("Only a single read-only SELECT without private fields is allowed.");
   }
 

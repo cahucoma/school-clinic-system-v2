@@ -2,11 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/auth';
 import api from '../utils/api';
 import { 
-    IconUsers, 
-    IconStethoscope, 
-    IconCalendarEvent, 
-    IconActivity
+    IconUsers,
+    IconStethoscope,
+    IconCalendarEvent,
+    IconActivity,
+    IconCheck,
+    IconX,
 } from '@tabler/icons-react';
+import { Link } from 'react-router-dom';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 
 const AdminDashboard = () => {
@@ -106,7 +109,7 @@ const AdminDashboard = () => {
     ].filter(item => item.value > 0);
 
     return (
-        <div className="min-h-screen p-4 md:p-8 max-w-7xl mx-auto flex flex-col gap-8">
+        <div className="min-h-screen p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto flex flex-col gap-8">
             <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center py-4 border-b border-slate-200 gap-4">
                 <div>
                     <h1 className="text-3xl font-bold text-slate-900 tracking-tight">Admin Overview</h1>
@@ -115,10 +118,16 @@ const AdminDashboard = () => {
                 <span className="text-sm font-semibold text-slate-500">Administrator</span>
             </header>
 
-            <div className="flex justify-end">
-                <button 
+            <div className="flex flex-wrap justify-end gap-3">
+                <Link
+                    to="/admin/reports"
+                    className="rounded-xl border border-blue-200 bg-white px-5 py-2.5 font-semibold text-blue-700 hover:bg-blue-50"
+                >
+                    Reports & analytics
+                </Link>
+                <button
                     onClick={() => setShowAddStaff(true)}
-                    className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-6 rounded-xl shadow-sm transition-colors"
+                    className="rounded-xl bg-blue-600 px-5 py-2.5 font-medium text-white shadow-sm transition-colors hover:bg-blue-700"
                 >
                     + Add New Staff
                 </button>
@@ -126,7 +135,7 @@ const AdminDashboard = () => {
 
             <main className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
                 {/* Metrics Row */}
-                <section className="lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+                <section className="lg:col-span-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
                         <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                             <IconUsers size={24} />
@@ -134,15 +143,6 @@ const AdminDashboard = () => {
                         <div>
                             <p className="text-sm text-slate-500 font-medium">Total Students</p>
                             <p className="text-2xl font-bold text-slate-800">{stats?.students || 0}</p>
-                        </div>
-                    </div>
-                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
-                        <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                            <IconStethoscope size={24} />
-                        </div>
-                        <div>
-                            <p className="text-sm text-slate-500 font-medium">Active Staff</p>
-                            <p className="text-2xl font-bold text-slate-800">{stats?.staff || 0}</p>
                         </div>
                     </div>
                     <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
@@ -155,12 +155,48 @@ const AdminDashboard = () => {
                         </div>
                     </div>
                     <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
-                        <div className="w-12 h-12 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
+                        <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
                             <IconActivity size={24} />
                         </div>
                         <div>
-                            <p className="text-sm text-slate-500 font-medium">System Status</p>
-                            <p className="text-xl font-bold text-slate-800">Connected</p>
+                            <p className="text-sm text-slate-500 font-medium">Pending</p>
+                            <p className="text-2xl font-bold text-slate-800">{stats?.appointments?.pending || 0}</p>
+                        </div>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
+                        <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                            <IconCheck size={24} />
+                        </div>
+                        <div>
+                            <p className="text-sm text-slate-500 font-medium">Approved</p>
+                            <p className="text-2xl font-bold text-slate-800">{stats?.appointments?.confirmed || 0}</p>
+                        </div>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
+                        <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                            <IconStethoscope size={24} />
+                        </div>
+                        <div>
+                            <p className="text-sm text-slate-500 font-medium">Completed</p>
+                            <p className="text-2xl font-bold text-slate-800">{stats?.appointments?.completed || 0}</p>
+                        </div>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
+                        <div className="w-12 h-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                            <IconX size={24} />
+                        </div>
+                        <div>
+                            <p className="text-sm text-slate-500 font-medium">Cancelled</p>
+                            <p className="text-2xl font-bold text-slate-800">{stats?.appointments?.cancelled || 0}</p>
+                        </div>
+                    </div>
+                    <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm flex items-center gap-4">
+                        <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                            <IconActivity size={24} />
+                        </div>
+                        <div>
+                            <p className="text-sm text-slate-500 font-medium">Rejected</p>
+                            <p className="text-2xl font-bold text-slate-800">{stats?.appointments?.rejected || 0}</p>
                         </div>
                     </div>
                 </section>
