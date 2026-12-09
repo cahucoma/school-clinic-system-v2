@@ -20,6 +20,26 @@ test('database configuration fails closed when credentials are missing', () => {
     assert.doesNotThrow(() => validateDatabaseEnvironment(validDatabaseEnvironment));
 });
 
+test('blank proxy-hop configuration is treated as unset in local environments', () => {
+    const localEnvironment = {
+        ...validDatabaseEnvironment,
+        NODE_ENV: 'development',
+        JWT_SECRET: 'test-only-secret-with-at-least-32-bytes',
+        DEFAULT_ADMIN_EMAIL: 'admin@example.invalid',
+        TRUST_PROXY_HOPS: '',
+    };
+
+    assert.doesNotThrow(() => validateRuntimeEnvironment(localEnvironment));
+    assert.doesNotThrow(() => validateRuntimeEnvironment({
+        ...localEnvironment,
+        TRUST_PROXY_HOPS: '   ',
+    }));
+    assert.throws(
+        () => validateRuntimeEnvironment({ ...localEnvironment, TRUST_PROXY_HOPS: 'true' }),
+        /TRUST_PROXY_HOPS/
+    );
+});
+
 test('production configuration requires verified DB TLS and HTTPS origins', () => {
     const productionEnvironment = {
         ...validDatabaseEnvironment,

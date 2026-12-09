@@ -31,8 +31,12 @@ function validateRuntimeEnvironment(environment = process.env) {
     if (missingEnvironmentVariables(environment, ['DEFAULT_ADMIN_EMAIL']).length > 0) {
         throw new Error('DEFAULT_ADMIN_EMAIL must be configured.');
     }
-    if (environment.TRUST_PROXY_HOPS !== undefined
-        && !/^[1-5]$/.test(environment.TRUST_PROXY_HOPS)) {
+    const trustProxyHops = typeof environment.TRUST_PROXY_HOPS === 'string'
+        ? environment.TRUST_PROXY_HOPS.trim()
+        : environment.TRUST_PROXY_HOPS;
+    if (trustProxyHops !== undefined
+        && trustProxyHops !== ''
+        && !/^[1-5]$/.test(trustProxyHops)) {
         throw new Error('TRUST_PROXY_HOPS must be an integer from 1 to 5 when configured.');
     }
     if (environment.NODE_ENV === 'production') {

@@ -27,7 +27,10 @@ const Login = () => {
                 navigate('/dashboard', { replace: true });
             }
         } catch (err) {
-            setError(err.response?.data?.message || 'Failed to login');
+            const responseMessage = err.response?.data?.message;
+            setError(responseMessage || (!err.response
+                ? 'Cannot reach the clinic API. Check that the backend is running and VITE_API_URL/CORS_ORIGINS are configured correctly.'
+                : 'Login failed. Please try again.'));
         } finally {
             setSubmitting(false);
         }
