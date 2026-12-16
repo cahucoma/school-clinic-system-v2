@@ -18,8 +18,8 @@ function validateDatabaseEnvironment(environment = process.env) {
         throw new Error(`Missing required database environment variables: ${missing.join(', ')}.`);
     }
     if (environment.NODE_ENV === 'production'
-        && missingEnvironmentVariables(environment, ['DB_SSL_CA']).length > 0) {
-        throw new Error('Production database connections require DB_SSL_CA.');
+        && !environment.DB_SSL_CA && environment.DB_SSL !== 'true') {
+        throw new Error('Production database connections require SSL.');
     }
 }
 
@@ -40,8 +40,8 @@ function validateRuntimeEnvironment(environment = process.env) {
         throw new Error('TRUST_PROXY_HOPS must be an integer from 1 to 5 when configured.');
     }
     if (environment.NODE_ENV === 'production') {
-        if (missingEnvironmentVariables(environment, ['DB_SSL_CA', 'CORS_ORIGINS']).length > 0) {
-            throw new Error('Production requires DB_SSL_CA and CORS_ORIGINS to be configured.');
+               if (missingEnvironmentVariables(environment, ['CORS_ORIGINS']).length > 0) {
+            throw new Error('Production requires CORS_ORIGINS to be configured.');
         }
         const origins = environment.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean);
         if (origins.length === 0 || origins.some((origin) => {
@@ -58,13 +58,13 @@ function validateRuntimeEnvironment(environment = process.env) {
 }
 
 function getDatabaseTlsOptions(environment = process.env) {
-    if (!environment.DB_SSL_CA) return {};
-    return {
-        ssl: {
-            ca: fs.readFileSync(environment.DB_SSL_CA),
-            rejectUnauthorized: true,
-        },
-    };
+    if (environment.DB_SSL_CA) {
+        return { ssl: { ca: fs.readFileSync(environment.DB_SSL_CA), rejectUnauthorized: true } };
+    }
+    if (environment.DB_SSL === 'true') {
+        return { ssl: { minVersion: 'TLSv1.2', rejectUnauthorized: true } };
+    }
+    return {};
 }
 
 module.exports = {
