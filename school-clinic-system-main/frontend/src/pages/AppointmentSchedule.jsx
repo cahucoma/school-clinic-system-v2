@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
     IconCalendarEvent,
     IconCalendarPlus,
@@ -41,6 +42,11 @@ function isBooked(slot) {
     return slot.is_booked === true || Number(slot.is_booked) === 1;
 }
 
+function statusLabel(status) {
+    if (status === 'confirmed') return 'Approved';
+    return status ? status[0].toUpperCase() + status.slice(1) : 'Unknown';
+}
+
 function statusStyles(status) {
     const styles = {
         pending: 'bg-amber-50 text-amber-700',
@@ -57,7 +63,7 @@ function statusStyles(status) {
 function StatusBadge({ status }) {
     return (
         <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${statusStyles(status)}`}>
-            {status}
+            {statusLabel(status)}
         </span>
     );
 }
@@ -86,6 +92,7 @@ function Modal({ title, onClose, children, wide = false }) {
 }
 
 export default function AppointmentSchedule() {
+    const [searchParams, setSearchParams] = useSearchParams();
     const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
     const [selectedDate, setSelectedDate] = useState(() => dateKey(new Date()));
     const [schedules, setSchedules] = useState([]);
@@ -97,6 +104,8 @@ export default function AppointmentSchedule() {
     const [filters, setFilters] = useState({ search: '', status: 'all', from: '', to: '' });
     const [notice, setNotice] = useState(null);
     const [selectedAppointment, setSelectedAppointment] = useState(null);
+    const [rejectAppointment, setRejectAppointment] = useState(null);
+    const [rejectionRemarks, setRejectionRemarks] = useState('');
     const [history, setHistory] = useState([]);
     const [historyError, setHistoryError] = useState('');
     const [historyLoading, setHistoryLoading] = useState(false);
@@ -109,6 +118,7 @@ export default function AppointmentSchedule() {
     const [rescheduleAppointment, setRescheduleAppointment] = useState(null);
     const [availableSlots, setAvailableSlots] = useState([]);
     const [rescheduleSlotId, setRescheduleSlotId] = useState('');
+    const [rescheduleDate, setRescheduleDate] = useState(dateKey(new Date()));
     const [rescheduleLoading, setRescheduleLoading] = useState(false);
     const [rescheduleSaving, setRescheduleSaving] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
@@ -132,6 +142,7 @@ export default function AppointmentSchedule() {
     const loadSchedules = useCallback(async (dateRange = range) => {
         setScheduleLoading(true);
         try {
+            await api.post('/admin/schedules/materialize', dateRange);
             const response = await api.get('/admin/schedules', { params: dateRange });
             setSchedules(response.data);
             setScheduleError('');
@@ -235,7 +246,7 @@ export default function AppointmentSchedule() {
         setSelectedDate(dateKey(nextMonth));
     };
 
-    const openAppointment = async (appointment) => {
+    const openAppointment = useCallback(async (appointment) => {
         setSelectedAppointment(appointment);
         setHistory([]);
         setHistoryError('');
@@ -249,11 +260,30 @@ export default function AppointmentSchedule() {
         } finally {
             setHistoryLoading(false);
         }
-    };
+    }, []);
 
-    const handleStatus = async (appointment, status) => {
+    useEffect(() => {
+        const appointmentId = Number(searchParams.get('appointmentId'));
+        if (!Number.isSafeInteger(appointmentId) || appointmentId < 1 || appointmentLoading) return;
+
+        const appointment = appointments.find((item) => Number(item.appointment_id) === appointmentId);
+        if (!appointment) return;
+
+        setSearchParams((current) => {
+            const next = new URLSearchParams(current);
+            next.delete('appointmentId');
+            return next;
+        }, { replace: true });
+        openAppointment(appointment);
+    }, [appointmentLoading, appointments, openAppointment, searchParams, setSearchParams]);
+
+    const handleStatus = async (appointment, status, remarks) => {
+        if (status === 'rejected' && remarks === undefined) {
+            setRejectAppointment(appointment);
+            setRejectionRemarks('');
+            return;
+        }
         const prompts = {
-            rejected: 'Reject this appointment request?',
             cancelled: 'Cancel this appointment? The student will be notified.',
             completed: 'Mark this appointment as completed?',
         };
@@ -261,9 +291,13 @@ export default function AppointmentSchedule() {
 
         setSavingId(appointment.appointment_id);
         try {
-            const response = await api.put(`/admin/appointments/${appointment.appointment_id}/status`, { status });
+            const response = await api.put(`/admin/appointments/${appointment.appointment_id}/status`, {
+                status,
+                ...(remarks !== undefined ? { remarks } : {}),
+            });
             setNotice({ type: 'success', text: response.data.message || 'Appointment updated.' });
             setSelectedAppointment(null);
+            setRejectAppointment(null);
             await Promise.all([loadAppointments(filters), loadSchedules()]);
         } catch (error) {
             setNotice({ type: 'error', text: error.response?.data?.message || 'Unable to update appointment.' });
@@ -297,18 +331,23 @@ export default function AppointmentSchedule() {
         }
     };
 
-    const openReschedule = async (appointment) => {
-        setRescheduleAppointment(appointment);
+    const loadRescheduleSlots = async (date, appointment = rescheduleAppointment) => {
         setAvailableSlots([]);
         setRescheduleSlotId('');
         setRescheduleLoading(true);
-        const today = new Date();
-        const through = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 180);
         try {
+            await api.post('/admin/schedules/materialize', { from: date, to: date });
             const response = await api.get('/admin/schedules', {
-                params: { from: dateKey(today), to: dateKey(through) },
+                params: { from: date, to: date },
             });
-            const options = response.data.filter((slot) => !isBooked(slot) && slot.slot_id !== appointment.slot_id);
+            const now = new Date();
+            const today = dateKey(now);
+            const nowTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+            const options = response.data.filter((slot) => (
+                !isBooked(slot)
+                && slot.slot_id !== appointment?.slot_id
+                && (slot.slot_date > today || (slot.slot_date === today && slot.start_time > nowTime))
+            ));
             setAvailableSlots(options);
             setRescheduleSlotId(String(options[0]?.slot_id || ''));
         } catch (error) {
@@ -317,6 +356,13 @@ export default function AppointmentSchedule() {
         } finally {
             setRescheduleLoading(false);
         }
+    };
+
+    const openReschedule = async (appointment) => {
+        const date = dateKey(new Date());
+        setRescheduleAppointment(appointment);
+        setRescheduleDate(date);
+        await loadRescheduleSlots(date, appointment);
     };
 
     const handleReschedule = async (event) => {
@@ -556,7 +602,7 @@ export default function AppointmentSchedule() {
                             <span className="sr-only">Filter by status</span>
                             <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
                                 <option value="all">All statuses</option>
-                                {STATUSES.map((status) => <option key={status} value={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
+                                {STATUSES.map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
                             </select>
                         </label>
                         <label>
@@ -650,6 +696,24 @@ export default function AppointmentSchedule() {
                         <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Reason for visit</p>
                         <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-700">{selectedAppointment.reason || 'No reason provided.'}</p>
                     </div>
+                    {selectedAppointment.symptoms && (
+                        <div className="mt-4">
+                            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Symptoms</p>
+                            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-700">{selectedAppointment.symptoms}</p>
+                        </div>
+                    )}
+                    {selectedAppointment.additional_notes && (
+                        <div className="mt-4">
+                            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Additional notes</p>
+                            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-700">{selectedAppointment.additional_notes}</p>
+                        </div>
+                    )}
+                    {selectedAppointment.admin_remarks && (
+                        <div className="mt-4 rounded-xl bg-rose-50 p-4">
+                            <p className="text-xs font-semibold uppercase tracking-wide text-rose-700">Rejection remarks</p>
+                            <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-rose-800">{selectedAppointment.admin_remarks}</p>
+                        </div>
+                    )}
 
                     <div className="mt-6 border-t border-slate-100 pt-5">
                         <h3 className="font-semibold text-slate-800">Appointment history</h3>
@@ -663,7 +727,7 @@ export default function AppointmentSchedule() {
                                                     <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-blue-500" />
                                                     <div>
                                                         <p className="font-medium text-slate-700">
-                                                            {item.action === 'rescheduled' ? 'Rescheduled' : `Status changed: ${item.previous_status} → ${item.new_status}`}
+                                                                    {item.action === 'rescheduled' ? 'Rescheduled' : `Status changed: ${statusLabel(item.previous_status)} → ${statusLabel(item.new_status)}`}
                                                         </p>
                                                         {item.action === 'rescheduled' && (
                                                             <p className="text-slate-500">
@@ -684,6 +748,7 @@ export default function AppointmentSchedule() {
                         {selectedAppointment.status === 'pending' && (
                             <>
                                 <button type="button" disabled={savingId === selectedAppointment.appointment_id} onClick={() => handleStatus(selectedAppointment, 'rejected')} className="rounded-lg border border-rose-200 px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50">Reject</button>
+                                <button type="button" disabled={savingId === selectedAppointment.appointment_id} onClick={() => openReschedule(selectedAppointment)} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50">Reschedule</button>
                                 <button type="button" disabled={savingId === selectedAppointment.appointment_id} onClick={() => handleStatus(selectedAppointment, 'confirmed')} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">Approve</button>
                             </>
                         )}
@@ -695,6 +760,37 @@ export default function AppointmentSchedule() {
                             </>
                         )}
                     </div>
+                </Modal>
+            )}
+
+            {rejectAppointment && (
+                <Modal title="Reject appointment" onClose={() => setRejectAppointment(null)}>
+                    <form
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            handleStatus(rejectAppointment, 'rejected', rejectionRemarks);
+                        }}
+                    >
+                        <p className="text-sm text-slate-600">
+                            Add a brief reason for {rejectAppointment.student_first_name} {rejectAppointment.student_last_name}.
+                        </p>
+                        <label className="mt-4 block text-sm font-medium text-slate-700">
+                            Remarks / rejection reason
+                            <textarea
+                                required
+                                maxLength={1000}
+                                value={rejectionRemarks}
+                                onChange={(event) => setRejectionRemarks(event.target.value)}
+                                className="mt-1.5 h-28 w-full resize-y rounded-xl border border-slate-200 px-3 py-2.5 font-normal outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                            />
+                        </label>
+                        <div className="mt-5 flex justify-end gap-2">
+                            <button type="button" onClick={() => setRejectAppointment(null)} className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100">Cancel</button>
+                            <button type="submit" disabled={!rejectionRemarks.trim() || savingId === rejectAppointment.appointment_id} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">
+                                {savingId === rejectAppointment.appointment_id ? 'Rejecting…' : 'Reject appointment'}
+                            </button>
+                        </div>
+                    </form>
                 </Modal>
             )}
 
@@ -788,11 +884,26 @@ export default function AppointmentSchedule() {
                         <p className="text-sm text-slate-600">
                             Select an open clinic time for {rescheduleAppointment.student_first_name} {rescheduleAppointment.student_last_name}.
                         </p>
+                        <label className="mt-4 block text-sm font-medium text-slate-700">
+                            New date
+                            <input
+                                type="date"
+                                required
+                                min={dateKey(new Date())}
+                                value={rescheduleDate}
+                                onChange={(event) => {
+                                    if (!event.target.value) return;
+                                    setRescheduleDate(event.target.value);
+                                    loadRescheduleSlots(event.target.value, rescheduleAppointment);
+                                }}
+                                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5"
+                            />
+                        </label>
                         {rescheduleLoading ? (
                             <p role="status" className="py-5 text-center text-sm text-slate-500">Loading available schedules…</p>
                         ) : availableSlots.length === 0 ? (
                             <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center">
-                                <p className="text-sm text-slate-600">No open schedules are available in the next 180 days.</p>
+                                <p className="text-sm text-slate-600">No open schedules are available for this date.</p>
                                 <button type="button" onClick={() => { setRescheduleAppointment(null); openScheduleForm(); }} className="mt-3 text-sm font-semibold text-blue-700 hover:text-blue-900">Add a schedule</button>
                             </div>
                         ) : (

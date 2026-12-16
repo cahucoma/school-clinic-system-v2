@@ -9,7 +9,6 @@ import {
     IconCheck,
     IconX,
 } from '@tabler/icons-react';
-import { Link } from 'react-router-dom';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 
 const AdminDashboard = () => {
@@ -19,12 +18,6 @@ const AdminDashboard = () => {
     const [appointments, setAppointments] = useState([]);
     const [appointmentError, setAppointmentError] = useState('');
     const [loading, setLoading] = useState(true);
-    const [showAddStaff, setShowAddStaff] = useState(false);
-    
-    // Add Staff Form State
-    const [newStaff, setNewStaff] = useState({
-        firstName: '', lastName: '', email: '', password: '', specialization: '', roomNumber: ''
-    });
 
     const loadStats = async () => {
         setLoading(true);
@@ -69,20 +62,6 @@ const AdminDashboard = () => {
         }
     };
 
-    const handleAddStaff = async (e) => {
-        e.preventDefault();
-        try {
-            await api.post('/admin/staff', newStaff);
-            alert("Staff member successfully added!");
-            setShowAddStaff(false);
-            setNewStaff({ firstName: '', lastName: '', email: '', password: '', specialization: '', roomNumber: '' });
-            
-            await loadStats();
-        } catch (error) {
-            alert(error.response?.data?.message || "Failed to add staff member");
-        }
-    };
-
     const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
 
     if (loading) return <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-500" role="status">Loading dashboard...</div>;
@@ -117,21 +96,6 @@ const AdminDashboard = () => {
                 </div>
                 <span className="text-sm font-semibold text-slate-500">Administrator</span>
             </header>
-
-            <div className="flex flex-wrap justify-end gap-3">
-                <Link
-                    to="/admin/reports"
-                    className="rounded-xl border border-blue-200 bg-white px-5 py-2.5 font-semibold text-blue-700 hover:bg-blue-50"
-                >
-                    Reports & analytics
-                </Link>
-                <button
-                    onClick={() => setShowAddStaff(true)}
-                    className="rounded-xl bg-blue-600 px-5 py-2.5 font-medium text-white shadow-sm transition-colors hover:bg-blue-700"
-                >
-                    + Add New Staff
-                </button>
-            </div>
 
             <main className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
                 {/* Metrics Row */}
@@ -368,63 +332,6 @@ const AdminDashboard = () => {
                 )}
             </section>
 
-            {/* Add Staff Modal */}
-            {showAddStaff && (
-                <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
-                    <div className="bg-white rounded-3xl p-6 md:p-8 w-full max-w-xl shadow-xl max-h-[90vh] overflow-y-auto">
-                        <h2 className="text-xl font-semibold mb-6">Add New Staff Member</h2>
-                        
-                        <form onSubmit={handleAddStaff} className="flex flex-col gap-4">
-                            <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                    <label className="block text-sm font-medium text-slate-700 mb-1">First Name *</label>
-                                    <input required className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-blue-500"
-                                        value={newStaff.firstName} onChange={e => setNewStaff({...newStaff, firstName: e.target.value})} />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-slate-700 mb-1">Last Name *</label>
-                                    <input required className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-blue-500"
-                                        value={newStaff.lastName} onChange={e => setNewStaff({...newStaff, lastName: e.target.value})} />
-                                </div>
-                            </div>
-                            
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Email Address * (for login)</label>
-                                <input required type="email" className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-blue-500"
-                                    value={newStaff.email} onChange={e => setNewStaff({...newStaff, email: e.target.value})} />
-                            </div>
-
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Temporary Password *</label>
-                                <input required type="password" minLength={10} maxLength={128} className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-blue-500"
-                                    value={newStaff.password} onChange={e => setNewStaff({...newStaff, password: e.target.value})} />
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                    <label className="block text-sm font-medium text-slate-700 mb-1">Specialization</label>
-                                    <input placeholder="e.g., General Physician" className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-blue-500"
-                                        value={newStaff.specialization} onChange={e => setNewStaff({...newStaff, specialization: e.target.value})} />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium text-slate-700 mb-1">Room Number</label>
-                                    <input placeholder="e.g., 102A" className="w-full px-4 py-2 border border-slate-200 rounded-xl outline-none focus:ring-1 focus:ring-blue-500"
-                                        value={newStaff.roomNumber} onChange={e => setNewStaff({...newStaff, roomNumber: e.target.value})} />
-                                </div>
-                            </div>
-
-                            <div className="flex justify-end gap-3 mt-6">
-                                <button type="button" onClick={() => setShowAddStaff(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-50 rounded-xl font-medium transition-colors">
-                                    Cancel
-                                </button>
-                                <button type="submit" className="px-6 py-2 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 transition-colors">
-                                    Create Account
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
         </div>
     );
 };

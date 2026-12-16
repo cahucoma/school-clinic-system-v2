@@ -1,10 +1,19 @@
 const pool = require('../config/db');
-const { isValidIsoDate, isValidTimeRange, isNonEmptyText } = require('../utils/validation');
+const {
+    isValidIsoDate,
+    isNonEmptyText,
+    isValidMedicalText,
+} = require('../utils/validation');
 const {
     NOTIFICATION_TYPES,
     createNotification,
-    notifyActiveAdmins,
+    notifyActiveAdminsOfAppointmentRequest,
 } = require('../services/notificationService');
+const {
+    isScheduleSlotValid,
+    materializeStaffSlotsForRange,
+} = require('../services/staffScheduleService');
+const { syncAppointmentReminder } = require('../services/appointmentReminder');
 
 async function getClinicSettings(connection = pool) {
     const [rows] = await connection.query(
@@ -25,30 +34,99 @@ function timeInRange(timeValue, openingTime, closingTime) {
 }
 
 exports.getAvailableSlots = async (req, res) => {
+    const { includeUnavailable, date } = req.query || {};
+    if (includeUnavailable !== undefined && !['true', 'false'].includes(includeUnavailable)) {
+        return res.status(400).json({ message: 'Choose a valid availability filter.' });
+    }
+    if (date !== undefined && !isValidIsoDate(date)) {
+        return res.status(400).json({ message: 'Choose a valid appointment date.' });
+    }
+
     try {
         const settings = await getClinicSettings();
         const [slots] = await pool.query(`
-            SELECT t.*, s.first_name as staff_first_name, s.last_name as staff_last_name
+            SELECT t.slot_id, t.staff_id, t.is_booked,
+                   DATE_FORMAT(t.slot_date, '%Y-%m-%d') AS slot_date,
+                   TIME_FORMAT(t.start_time, '%H:%i') AS start_time,
+                   TIME_FORMAT(t.end_time, '%H:%i') AS end_time,
+                   s.first_name AS staff_first_name, s.last_name AS staff_last_name,
+                   s.position AS staff_position,
+                   CASE
+                       WHEN t.is_booked = FALSE AND NOT EXISTS (
+                           SELECT 1
+                           FROM appointments active_appointment
+                           WHERE active_appointment.slot_id = t.slot_id
+                             AND active_appointment.status IN ('pending', 'confirmed')
+                       ) AND NOT EXISTS (
+                           SELECT 1
+                           FROM appointments overlapping_appointment
+                           JOIN time_slots overlapping_slot
+                             ON overlapping_slot.slot_id = overlapping_appointment.slot_id
+                           WHERE overlapping_slot.staff_id = t.staff_id
+                             AND overlapping_slot.slot_date = t.slot_date
+                             AND overlapping_slot.slot_id <> t.slot_id
+                             AND overlapping_slot.start_time < t.end_time
+                             AND overlapping_slot.end_time > t.start_time
+                             AND overlapping_appointment.status IN ('pending', 'confirmed')
+                       ) THEN TRUE
+                       ELSE FALSE
+                   END AS is_available
             FROM time_slots t 
             JOIN staff s ON t.staff_id = s.staff_id 
-            WHERE t.is_booked = FALSE
-              AND (t.slot_date > CURRENT_DATE()
+            JOIN users u ON u.user_id = s.user_id AND u.account_status = 'active'
+            WHERE (t.slot_date > CURRENT_DATE()
                    OR (t.slot_date = CURRENT_DATE() AND t.start_time > CURRENT_TIME()))
+              AND (? IS NULL OR t.slot_date = ?)
+              AND (t.schedule_id IS NULL OR EXISTS (
+                  SELECT 1
+                  FROM staff_schedules assigned_schedule
+                  WHERE assigned_schedule.schedule_id = t.schedule_id
+                    AND assigned_schedule.is_active = TRUE
+                    AND t.slot_date >= assigned_schedule.effective_date
+                    AND WEEKDAY(t.slot_date) + 1 = assigned_schedule.day_of_week
+                    AND t.start_time >= assigned_schedule.start_time
+                    AND t.end_time <= assigned_schedule.end_time
+                    AND (assigned_schedule.break_start IS NULL
+                         OR t.start_time >= assigned_schedule.break_end
+                         OR t.end_time <= assigned_schedule.break_start)
+              ))
             ORDER BY t.slot_date, t.start_time
-        `);
-        res.json(slots.filter((slot) =>
+        `, [date || null, date || null]);
+        const clinicSlots = slots.filter((slot) =>
             timeInRange(slot.start_time, settings.openingTime, settings.closingTime)
             && timeInRange(slot.end_time, settings.openingTime, settings.closingTime)
-        ));
+        );
+        res.json(includeUnavailable === 'true'
+            ? clinicSlots
+            : clinicSlots.filter((slot) => Boolean(Number(slot.is_available))));
     } catch (error) {
         console.error('Error fetching available slots:', error);
         res.status(500).json({ message: 'Unable to fetch available appointments.' });
     }
 };
 
+exports.materializeAvailableSlots = async (req, res) => {
+    const date = req.body?.date;
+    if (!isValidIsoDate(date)) {
+        return res.status(400).json({ message: 'Choose a valid appointment date.' });
+    }
+    try {
+        const materialized = await materializeStaffSlotsForRange(pool, date, date);
+        return res.json({ message: 'Staff availability prepared for the selected date.', materialized });
+    } catch (error) {
+        console.error('Appointment slot materialization error:', error);
+        return res.status(500).json({ message: 'Unable to prepare staff availability for this date.' });
+    }
+};
+
 exports.bookAppointment = async (req, res) => {
     const userId = req.user.userId;
-    const { slotId, reason } = req.body || {};
+    const {
+        slotId,
+        reason,
+        symptoms = '',
+        additionalNotes = '',
+    } = req.body || {};
     const parsedSlotId = Number(slotId);
 
     if (!Number.isSafeInteger(parsedSlotId) || parsedSlotId < 1) {
@@ -57,6 +135,9 @@ exports.bookAppointment = async (req, res) => {
 
     if (!isNonEmptyText(reason, 2000)) {
         return res.status(400).json({ message: 'Enter an appointment reason of 1 to 2000 characters.' });
+    }
+    if (!isValidMedicalText(symptoms, 1000) || !isValidMedicalText(additionalNotes, 2000)) {
+        return res.status(400).json({ message: 'Symptoms and additional notes must be text within the allowed length.' });
     }
 
     let connection;
@@ -80,7 +161,7 @@ exports.bookAppointment = async (req, res) => {
         const studentId = students[0].student_id;
         const settings = await getClinicSettings(connection);
         const [slots] = await connection.query(
-            `SELECT slot_id, is_booked, slot_date, start_time, end_time FROM time_slots
+            `SELECT slot_id, staff_id, schedule_id, is_booked, slot_date, start_time, end_time FROM time_slots
              WHERE slot_id = ?
                AND (slot_date > CURRENT_DATE()
                     OR (slot_date = CURRENT_DATE() AND start_time > CURRENT_TIME()))
@@ -93,9 +174,52 @@ exports.bookAppointment = async (req, res) => {
             throw error;
         }
 
+        const [staff] = await connection.query(`
+            SELECT sf.staff_id
+            FROM staff sf
+            JOIN users u ON u.user_id = sf.user_id
+            WHERE sf.staff_id = ? AND u.account_status = 'active'
+            FOR UPDATE
+        `, [slots[0].staff_id]);
+        if (staff.length === 0) {
+            const error = new Error('This staff member is not currently available');
+            error.statusCode = 409;
+            throw error;
+        }
+        if (!(await isScheduleSlotValid(connection, slots[0]))) {
+            const error = new Error("This time is outside the staff member's assigned schedule");
+            error.statusCode = 409;
+            throw error;
+        }
+
         if (!timeInRange(slots[0].start_time, settings.openingTime, settings.closingTime)
             || !timeInRange(slots[0].end_time, settings.openingTime, settings.closingTime)) {
             const error = new Error('This schedule is outside clinic operating hours');
+            error.statusCode = 409;
+            throw error;
+        }
+
+        const [staffConflicts] = await connection.query(`
+            SELECT a.appointment_id
+            FROM appointments a
+            JOIN time_slots occupied_slot ON occupied_slot.slot_id = a.slot_id
+            WHERE occupied_slot.staff_id = ?
+              AND occupied_slot.slot_date = ?
+              AND occupied_slot.slot_id <> ?
+              AND occupied_slot.start_time < ?
+              AND occupied_slot.end_time > ?
+              AND a.status IN ('pending', 'confirmed')
+            LIMIT 1
+            FOR UPDATE
+        `, [
+            slots[0].staff_id,
+            slots[0].slot_date,
+            parsedSlotId,
+            slots[0].end_time,
+            slots[0].start_time,
+        ]);
+        if (staffConflicts.length > 0) {
+            const error = new Error('This staff member already has an appointment during this time');
             error.statusCode = 409;
             throw error;
         }
@@ -119,15 +243,20 @@ exports.bookAppointment = async (req, res) => {
             throw error;
         }
 
-        const [duplicateAppointments] = await connection.query(
-            `SELECT appointment_id
-             FROM appointments
-             WHERE student_id = ? AND slot_id = ? AND status IN ('pending', 'confirmed')
-             LIMIT 1`,
-            [studentId, parsedSlotId]
-        );
+        const [duplicateAppointments] = await connection.query(`
+            SELECT a.appointment_id
+            FROM appointments a
+            JOIN time_slots existing_slot ON existing_slot.slot_id = a.slot_id
+            WHERE a.student_id = ?
+              AND a.status IN ('pending', 'confirmed')
+              AND existing_slot.slot_date = ?
+              AND existing_slot.start_time < ?
+              AND existing_slot.end_time > ?
+            LIMIT 1
+            FOR UPDATE
+        `, [studentId, slots[0].slot_date, slots[0].end_time, slots[0].start_time]);
         if (duplicateAppointments.length > 0) {
-            const error = new Error('You already have an active appointment for this time slot');
+            const error = new Error('You already have an active appointment during this time.');
             error.statusCode = 409;
             throw error;
         }
@@ -143,8 +272,16 @@ exports.bookAppointment = async (req, res) => {
         }
 
         const [appointmentResult] = await connection.query(
-            'INSERT INTO appointments (student_id, slot_id, reason) VALUES (?, ?, ?)',
-            [studentId, parsedSlotId, reason.trim()]
+            `INSERT INTO appointments
+                (student_id, slot_id, reason, symptoms, additional_notes)
+             VALUES (?, ?, ?, ?, ?)`,
+            [
+                studentId,
+                parsedSlotId,
+                reason.trim(),
+                symptoms?.trim() || null,
+                additionalNotes?.trim() || null,
+            ]
         );
         const appointmentId = appointmentResult.insertId;
 
@@ -162,36 +299,66 @@ exports.bookAppointment = async (req, res) => {
         }
 
         const [staffAndStudent] = await connection.query(`
-            SELECT st.user_id AS student_user_id, sf.user_id AS staff_user_id
-            FROM time_slots t
+            SELECT st.user_id AS student_user_id, sf.user_id AS staff_user_id,
+                   st.first_name AS student_first_name, st.last_name AS student_last_name,
+                   st.student_number, sf.first_name AS staff_first_name,
+                   sf.last_name AS staff_last_name, sf.position AS staff_position,
+                   DATE_FORMAT(t.slot_date, '%Y-%m-%d') AS appointment_date,
+                   TIME_FORMAT(t.start_time, '%H:%i') AS start_time,
+                   TIME_FORMAT(t.end_time, '%H:%i') AS end_time,
+                   DATE_FORMAT(a.created_at, '%Y-%m-%d %H:%i:%s') AS submitted_at
+            FROM appointments a
+            JOIN students st ON st.student_id = a.student_id
+            JOIN time_slots t ON t.slot_id = a.slot_id
             JOIN staff sf ON sf.staff_id = t.staff_id
-            JOIN students st ON st.student_id = ?
-            WHERE t.slot_id = ?
+            WHERE a.appointment_id = ?
             LIMIT 1
-        `, [studentId, parsedSlotId]);
-        if (staffAndStudent.length > 0) {
-            const eventKey = `appointment:${appointmentId}:requested`;
-            await createNotification(connection, {
-                userId: staffAndStudent[0].student_user_id,
-                appointmentId,
-                type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
-                message: 'Your clinic appointment request has been submitted.',
-                dedupeKey: `${eventKey}:user:${staffAndStudent[0].student_user_id}`,
-            });
-            await createNotification(connection, {
-                userId: staffAndStudent[0].staff_user_id,
-                appointmentId,
-                type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
-                message: 'A new student appointment request has been received.',
-                dedupeKey: `${eventKey}:user:${staffAndStudent[0].staff_user_id}`,
-            });
-            await notifyActiveAdmins(connection, {
-                appointmentId,
-                type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
-                message: 'A new appointment request needs review.',
-                dedupeKey: eventKey,
-            });
+        `, [appointmentId]);
+        if (staffAndStudent.length === 0) {
+            throw new Error('Unable to load appointment details for its notifications.');
         }
+        const requestDetails = staffAndStudent[0];
+        const studentName = [requestDetails.student_first_name, requestDetails.student_last_name]
+            .filter(Boolean)
+            .join(' ');
+        const staffName = [requestDetails.staff_first_name, requestDetails.staff_last_name]
+            .filter(Boolean)
+            .join(' ');
+        if (!studentName || !staffName || !requestDetails.appointment_date
+            || !requestDetails.start_time || !requestDetails.end_time || !requestDetails.submitted_at) {
+            throw new Error('Appointment details are incomplete for its notifications.');
+        }
+
+        const eventKey = `appointment:${appointmentId}:requested`;
+        await createNotification(connection, {
+            userId: requestDetails.student_user_id,
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+            message: 'Your clinic appointment request has been submitted and is pending review.',
+            dedupeKey: `${eventKey}:user:${requestDetails.student_user_id}`,
+        });
+        await createNotification(connection, {
+            userId: requestDetails.staff_user_id,
+            appointmentId,
+            type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+            message: 'A new student appointment request has been received.',
+            dedupeKey: `${eventKey}:user:${requestDetails.staff_user_id}`,
+        });
+        const studentIdMessage = requestDetails.student_number
+            ? ` (Student ID: ${requestDetails.student_number})`
+            : '';
+        const staffPosition = requestDetails.staff_position
+            ? ` (${requestDetails.staff_position})`
+            : '';
+        const adminMessage = `New appointment request from ${studentName}${studentIdMessage}. `
+            + `Appointment: ${requestDetails.appointment_date}, ${requestDetails.start_time}-${requestDetails.end_time}. `
+            + `Assigned staff: ${staffName}${staffPosition}. `
+            + `Request submitted: ${requestDetails.submitted_at}.`;
+        await notifyActiveAdminsOfAppointmentRequest(connection, {
+            appointmentId,
+            message: adminMessage,
+            dedupeKey: eventKey,
+        });
 
         await connection.commit();
         transactionStarted = false;
@@ -225,9 +392,12 @@ exports.bookAppointment = async (req, res) => {
 exports.getStudentAppointments = async (req, res) => {
     try {
         const [appointments] = await pool.query(`
-            SELECT a.appointment_id, a.reason, a.status, a.created_at,
+            SELECT a.appointment_id, a.reason, a.symptoms, a.additional_notes,
+                   a.admin_remarks, a.status, a.created_at,
                    a.slot_id,
-                   t.slot_date, t.start_time, t.end_time,
+                   DATE_FORMAT(t.slot_date, '%Y-%m-%d') AS slot_date,
+                   TIME_FORMAT(t.start_time, '%H:%i') AS start_time,
+                   TIME_FORMAT(t.end_time, '%H:%i') AS end_time,
                    s.first_name AS staff_first_name, s.last_name AS staff_last_name,
                    s.specialization, s.room_number
             FROM appointments a
@@ -274,6 +444,7 @@ exports.cancelByStudent = async (req, res) => {
             'UPDATE appointments SET status = ? WHERE appointment_id = ?',
             ['cancelled', appointmentId]
         );
+        await syncAppointmentReminder(connection, appointmentId);
         await connection.query(
             `UPDATE time_slots
              SET is_booked = FALSE
@@ -320,12 +491,6 @@ exports.cancelByStudent = async (req, res) => {
             message: 'Your appointment has been cancelled.',
             dedupeKey: `${eventKey}:user:${req.user.userId}`,
         });
-        await notifyActiveAdmins(connection, {
-            appointmentId,
-            type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
-            message: 'A student cancelled an appointment.',
-            dedupeKey: eventKey,
-        });
         await connection.commit();
         return res.json({ message: 'Appointment cancelled successfully.' });
     } catch (error) {
@@ -352,7 +517,7 @@ exports.requestReschedule = async (req, res) => {
         connection = await pool.getConnection();
         await connection.beginTransaction();
         const [appointments] = await connection.query(`
-            SELECT a.appointment_id, a.slot_id, a.status
+            SELECT a.appointment_id, a.student_id, a.slot_id, a.status
             FROM appointments a
             JOIN students st ON st.student_id = a.student_id
             WHERE a.appointment_id = ? AND st.user_id = ?
@@ -370,6 +535,10 @@ exports.requestReschedule = async (req, res) => {
             await connection.rollback();
             return res.status(400).json({ message: 'Choose a different schedule.' });
         }
+        await connection.query(
+            'SELECT student_id FROM students WHERE student_id = ? FOR UPDATE',
+            [appointments[0].student_id]
+        );
         const [pending] = await connection.query(`
             SELECT request_id FROM reschedule_requests
             WHERE appointment_id = ? AND status = 'pending'
@@ -381,7 +550,7 @@ exports.requestReschedule = async (req, res) => {
             return res.status(409).json({ message: 'A reschedule request is already pending.' });
         }
         const [slots] = await connection.query(`
-            SELECT slot_id, is_booked, slot_date, start_time, end_time,
+            SELECT slot_id, staff_id, schedule_id, is_booked, slot_date, start_time, end_time,
                    (slot_date > CURRENT_DATE() OR (slot_date = CURRENT_DATE() AND start_time > CURRENT_TIME())) AS is_future
             FROM time_slots
             WHERE slot_id = ?
@@ -399,6 +568,21 @@ exports.requestReschedule = async (req, res) => {
             await connection.rollback();
             return res.status(409).json({ message: 'The requested schedule is unavailable or outside clinic hours.' });
         }
+        const [staff] = await connection.query(`
+            SELECT sf.staff_id
+            FROM staff sf
+            JOIN users u ON u.user_id = sf.user_id
+            WHERE sf.staff_id = ? AND u.account_status = 'active'
+            FOR UPDATE
+        `, [slots[0].staff_id]);
+        if (staff.length === 0) {
+            await connection.rollback();
+            return res.status(409).json({ message: 'The requested staff member is not currently available.' });
+        }
+        if (!(await isScheduleSlotValid(connection, slots[0]))) {
+            await connection.rollback();
+            return res.status(409).json({ message: "The requested time is outside the staff member's assigned schedule." });
+        }
         const [active] = await connection.query(`
             SELECT appointment_id FROM appointments
             WHERE slot_id = ? AND status IN ('pending', 'confirmed')
@@ -408,6 +592,52 @@ exports.requestReschedule = async (req, res) => {
         if (active.length > 0) {
             await connection.rollback();
             return res.status(409).json({ message: 'The requested schedule is no longer available.' });
+        }
+        const [staffConflicts] = await connection.query(`
+            SELECT a.appointment_id
+            FROM appointments a
+            JOIN time_slots occupied_slot ON occupied_slot.slot_id = a.slot_id
+            WHERE occupied_slot.staff_id = ?
+              AND occupied_slot.slot_date = ?
+              AND occupied_slot.slot_id <> ?
+              AND occupied_slot.start_time < ?
+              AND occupied_slot.end_time > ?
+              AND a.status IN ('pending', 'confirmed')
+            LIMIT 1
+            FOR UPDATE
+        `, [
+            slots[0].staff_id,
+            slots[0].slot_date,
+            requestedSlotId,
+            slots[0].end_time,
+            slots[0].start_time,
+        ]);
+        if (staffConflicts.length > 0) {
+            await connection.rollback();
+            return res.status(409).json({ message: 'The requested staff member already has an appointment during this time.' });
+        }
+        const [studentConflicts] = await connection.query(`
+            SELECT a.appointment_id
+            FROM appointments a
+            JOIN time_slots existing_slot ON existing_slot.slot_id = a.slot_id
+            WHERE a.student_id = ?
+              AND a.appointment_id <> ?
+              AND a.status IN ('pending', 'confirmed')
+              AND existing_slot.slot_date = ?
+              AND existing_slot.start_time < ?
+              AND existing_slot.end_time > ?
+            LIMIT 1
+            FOR UPDATE
+        `, [
+            appointments[0].student_id,
+            appointmentId,
+            slots[0].slot_date,
+            slots[0].end_time,
+            slots[0].start_time,
+        ]);
+        if (studentConflicts.length > 0) {
+            await connection.rollback();
+            return res.status(409).json({ message: 'You already have an active appointment during this time.' });
         }
 
         const [requestResult] = await connection.query(`
@@ -422,12 +652,6 @@ exports.requestReschedule = async (req, res) => {
             type: NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULE_REQUESTED,
             message: 'Your appointment reschedule request has been submitted.',
             dedupeKey: `${eventKey}:user:${req.user.userId}`,
-        });
-        await notifyActiveAdmins(connection, {
-            appointmentId,
-            type: NOTIFICATION_TYPES.APPOINTMENT_RESCHEDULE_REQUESTED,
-            message: 'A student requested an appointment reschedule.',
-            dedupeKey: eventKey,
         });
         await connection.commit();
         return res.status(201).json({ message: 'Reschedule request submitted for approval.' });
@@ -472,9 +696,14 @@ exports.getStaffAppointments = async (req, res) => {
         const staffId = staff[0].staff_id;
 
         const [appointments] = await pool.query(`
-            SELECT a.appointment_id, a.reason, a.status, a.created_at, a.student_id,
-                   t.slot_date, t.start_time, t.end_time, t.staff_id,
-                   st.first_name as student_first_name, st.last_name as student_last_name, st.student_number
+            SELECT a.appointment_id, a.reason, a.symptoms, a.additional_notes,
+                   a.admin_remarks, a.status, a.created_at, a.student_id,
+                   DATE_FORMAT(t.slot_date, '%Y-%m-%d') AS slot_date,
+                   TIME_FORMAT(t.start_time, '%H:%i') AS start_time,
+                   TIME_FORMAT(t.end_time, '%H:%i') AS end_time, t.staff_id,
+                   st.first_name AS student_first_name,
+                   st.last_name AS student_last_name,
+                   st.student_number
             FROM appointments a
             JOIN time_slots t ON a.slot_id = t.slot_id
             JOIN students st ON a.student_id = st.student_id
@@ -489,6 +718,28 @@ exports.getStaffAppointments = async (req, res) => {
     }
 };
 
+exports.getMyStaffSchedules = async (req, res) => {
+    try {
+        const [schedules] = await pool.query(`
+            SELECT ss.schedule_id, ss.day_of_week,
+                   TIME_FORMAT(ss.start_time, '%H:%i') AS start_time,
+                   TIME_FORMAT(ss.end_time, '%H:%i') AS end_time,
+                   TIME_FORMAT(ss.break_start, '%H:%i') AS break_start,
+                   TIME_FORMAT(ss.break_end, '%H:%i') AS break_end,
+                   DATE_FORMAT(ss.effective_date, '%Y-%m-%d') AS effective_date,
+                   ss.notes, sf.position
+            FROM staff_schedules ss
+            JOIN staff sf ON sf.staff_id = ss.staff_id
+            WHERE sf.user_id = ? AND ss.is_active = TRUE
+            ORDER BY ss.day_of_week
+        `, [req.user.userId]);
+        return res.json(schedules);
+    } catch (error) {
+        console.error('Staff schedule fetch error:', error);
+        return res.status(500).json({ message: 'Unable to fetch your weekly schedules.' });
+    }
+};
+
 exports.getStaffSlots = async (req, res) => {
     const userId = req.user.userId;
     try {
@@ -499,11 +750,28 @@ exports.getStaffSlots = async (req, res) => {
         const staffId = staff[0].staff_id;
 
         const [slots] = await pool.query(`
-            SELECT * FROM time_slots 
-            WHERE staff_id = ?
-              AND is_booked = FALSE
+            SELECT t.slot_id, t.staff_id,
+                   DATE_FORMAT(t.slot_date, '%Y-%m-%d') AS slot_date,
+                   TIME_FORMAT(t.start_time, '%H:%i') AS start_time,
+                   TIME_FORMAT(t.end_time, '%H:%i') AS end_time
+            FROM time_slots t
+            WHERE t.staff_id = ?
+              AND t.is_booked = FALSE
               AND (slot_date > CURRENT_DATE()
                    OR (slot_date = CURRENT_DATE() AND start_time > CURRENT_TIME()))
+              AND (t.schedule_id IS NULL OR EXISTS (
+                  SELECT 1
+                  FROM staff_schedules assigned_schedule
+                  WHERE assigned_schedule.schedule_id = t.schedule_id
+                    AND assigned_schedule.is_active = TRUE
+                    AND t.slot_date >= assigned_schedule.effective_date
+                    AND WEEKDAY(t.slot_date) + 1 = assigned_schedule.day_of_week
+                    AND t.start_time >= assigned_schedule.start_time
+                    AND t.end_time <= assigned_schedule.end_time
+                    AND (assigned_schedule.break_start IS NULL
+                         OR t.start_time >= assigned_schedule.break_end
+                         OR t.end_time <= assigned_schedule.break_start)
+              ))
             ORDER BY slot_date, start_time
         `, [staffId]);
         
@@ -511,73 +779,6 @@ exports.getStaffSlots = async (req, res) => {
     } catch (error) {
         console.error('Error fetching staff slots:', error);
         res.status(500).json({ message: 'Unable to fetch available schedules.' });
-    }
-};
-
-exports.createTimeSlot = async (req, res) => {
-    const userId = req.user.userId;
-    const { slotDate, startTime, endTime } = req.body || {};
-    if (!isValidIsoDate(slotDate) || !isValidTimeRange(startTime, endTime)) {
-        return res.status(400).json({ message: 'Enter a valid date and a start time before the end time.' });
-    }
-
-    let connection;
-    try {
-        connection = await pool.getConnection();
-        await connection.beginTransaction();
-        const [staff] = await connection.query('SELECT staff_id FROM staff WHERE user_id = ? FOR UPDATE', [userId]);
-        if (staff.length === 0) {
-            await connection.rollback();
-            return res.status(403).json({ message: 'Not a staff member' });
-        }
-        
-        const staffId = staff[0].staff_id;
-        const [futureDate] = await connection.query(
-            'SELECT (? > CURRENT_DATE() OR (? = CURRENT_DATE() AND ? > CURRENT_TIME())) AS is_future',
-            [slotDate, slotDate, startTime]
-        );
-        if (!futureDate[0].is_future) {
-            await connection.rollback();
-            return res.status(400).json({ message: 'Appointments must be scheduled for a future date and time.' });
-        }
-        const settings = await getClinicSettings(connection);
-        const toMinutes = (value) => {
-            const [hours, minutes] = String(value).slice(0, 5).split(':').map(Number);
-            return hours * 60 + minutes;
-        };
-        if (!timeInRange(startTime, settings.openingTime, settings.closingTime)
-            || !timeInRange(endTime, settings.openingTime, settings.closingTime)
-            || toMinutes(endTime) - toMinutes(startTime) !== settings.appointmentDurationMinutes) {
-            await connection.rollback();
-            return res.status(409).json({ message: 'This schedule is outside clinic operating hours.' });
-        }
-        const [overlaps] = await connection.query(`
-            SELECT slot_id FROM time_slots
-            WHERE staff_id = ? AND slot_date = ?
-              AND start_time < ? AND end_time > ?
-            LIMIT 1
-        `, [staffId, slotDate, endTime, startTime]);
-        if (overlaps.length > 0) {
-            await connection.rollback();
-            return res.status(409).json({ message: 'This schedule overlaps an existing appointment slot.' });
-        }
-
-        await connection.query(
-            'INSERT INTO time_slots (staff_id, slot_date, start_time, end_time) VALUES (?, ?, ?, ?)',
-            [staffId, slotDate, startTime, endTime]
-        );
-
-        await connection.commit();
-        res.status(201).json({ message: 'Time slot created successfully' });
-    } catch (error) {
-        if (connection) await connection.rollback();
-        if (error.code === 'ER_DUP_ENTRY') {
-            return res.status(409).json({ message: 'This time slot already exists for you' });
-        }
-        console.error("Server error creating slot:", error);
-        res.status(500).json({ message: 'Unable to create this schedule at this time.' });
-    } finally {
-        if (connection) connection.release();
     }
 };
 
@@ -612,6 +813,7 @@ exports.cancelByStaff = async (req, res) => {
             'UPDATE appointments SET status = "cancelled" WHERE appointment_id = ?',
             [appointmentId]
         );
+        await syncAppointmentReminder(connection, appointmentId);
         const [historyResult] = await connection.query(`
             INSERT INTO appointment_history
                 (appointment_id, action, previous_status, new_status, previous_slot_id, new_slot_id, changed_by)
@@ -649,13 +851,6 @@ exports.cancelByStaff = async (req, res) => {
             message: 'Your appointment was cancelled by clinic staff.',
             dedupeKey: `${eventKey}:user:${appointmentData[0].student_user_id}`,
         });
-        await notifyActiveAdmins(connection, {
-            appointmentId,
-            type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
-            message: 'Clinic staff cancelled an appointment.',
-            dedupeKey: eventKey,
-        });
-
         await connection.commit();
         return res.json({ message: 'Appointment cancelled and student notified' });
     } catch (error) {

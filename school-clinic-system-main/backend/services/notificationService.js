@@ -24,9 +24,8 @@ async function createNotification(connection, {
     `, [userId, appointmentId || null, type, message, dedupeKey]);
 }
 
-async function notifyActiveAdmins(connection, {
+async function notifyActiveAdminsOfAppointmentRequest(connection, {
     appointmentId,
-    type,
     message,
     dedupeKey,
 }) {
@@ -40,7 +39,7 @@ async function notifyActiveAdmins(connection, {
         await createNotification(connection, {
             userId: admin.user_id,
             appointmentId,
-            type,
+            type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
             message,
             dedupeKey: `${dedupeKey}:user:${admin.user_id}`,
         });
@@ -50,5 +49,5 @@ async function notifyActiveAdmins(connection, {
 module.exports = {
     NOTIFICATION_TYPES,
     createNotification,
-    notifyActiveAdmins,
+    notifyActiveAdminsOfAppointmentRequest,
 };

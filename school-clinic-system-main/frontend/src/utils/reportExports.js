@@ -15,7 +15,7 @@ function formatPeriod(value) {
 }
 
 export function buildReportSheets(report) {
-    const { summary, trends, statusBreakdown, studentVisits, filters, reasonReport } = report;
+    const { summary, trends, statusBreakdown, filters, reasonReport } = report;
     return [
         {
             name: 'Summary',
@@ -54,17 +54,6 @@ export function buildReportSheets(report) {
             rows: [
                 ['Appointment status', 'Count'],
                 ...statusBreakdown.map((row) => [STATUS_LABELS[row.status] || row.status, row.count]),
-            ],
-        },
-        {
-            name: 'Student Visits',
-            rows: [
-                ['Statistic', 'Count'],
-                ['Completed clinic visits', studentVisits.totalVisits],
-                ['Unique students with completed visits', studentVisits.uniqueStudents],
-                ['Students with 1 visit', studentVisits.oneVisitStudents],
-                ['Students with 2-3 visits', studentVisits.twoToThreeVisitStudents],
-                ['Students with 4+ visits', studentVisits.fourPlusVisitStudents],
             ],
         },
     ];

@@ -10,6 +10,7 @@ const MedicalRecords = lazy(() => import('./pages/MedicalRecords'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 const AppointmentSchedule = lazy(() => import('./pages/AppointmentSchedule'));
 const AccountManagement = lazy(() => import('./pages/AccountManagement'));
+const StaffManagement = lazy(() => import('./pages/StaffManagement'));
 const AdminReports = lazy(() => import('./pages/AdminReports'));
 const AdminLayout = lazy(() => import('./components/AdminLayout'));
 const PortalLayout = lazy(() => import('./components/PortalLayout'));
@@ -89,6 +90,14 @@ function App() {
                 element={
                   <ProtectedRoute allowedRoles={['admin']}>
                     <AdminLayout><AccountManagement /></AdminLayout>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/staff"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <AdminLayout><StaffManagement /></AdminLayout>
                   </ProtectedRoute>
                 }
               />

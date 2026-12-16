@@ -4,6 +4,7 @@ const {
     NOTIFICATION_TYPES,
     createNotification,
 } = require('../services/notificationService');
+const { syncAppointmentReminder } = require('../services/appointmentReminder');
 
 const MEDICAL_TEXT_FIELDS = [
     'diagnosis',
@@ -125,6 +126,7 @@ exports.createRecord = async (req, res) => {
                 await connection.rollback();
                 return res.status(409).json({ message: 'This appointment cannot be completed.' });
             }
+            await syncAppointmentReminder(connection, appointmentId);
 
             await connection.query(`
                 INSERT INTO appointment_history

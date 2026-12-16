@@ -8,9 +8,11 @@ The application uses MySQL. The canonical initial schema is [backend/schema.sql]
 |---|---|
 | `users` | Login identity, role, account status, password hash, and authentication version. |
 | `students` | Student profile linked to a user. |
-| `staff` | Clinic staff profile linked to a user. |
-| `time_slots` | Provider availability and appointment slot state. |
-| `appointments` | Student booking, assigned slot, reason, and current status. |
+| `staff` | Clinic staff profile linked to a user, including clinic position and contact number. |
+| `staff_schedules` | One recurring weekly work schedule per staff member and weekday, with break, effective date, notes, and active state. |
+| `time_slots` | Date-specific availability and appointment slot state; generated occurrences optionally reference their recurring staff schedule. |
+| `appointments` | Student booking, assigned slot, reason, optional symptoms/additional notes, admin remarks, and current status. |
+| `appointment_reminders` | One persistent Asia/Manila-local reminder schedule per appointment, with pending/sent/cancelled state. |
 | `appointment_history` | Status and reschedule history with actor and old/new slot references. |
 | `reschedule_requests` | Student reschedule request and admin decision. |
 | `medical_records` | Appointment-linked consultation and clinical documentation. |
@@ -31,7 +33,7 @@ Foreign keys and unique/index constraints support integrity and search. Medical 
 
 ## Existing databases and preservation
 
-The migration checks for schema changes and retains existing appointment, student, medical-record, and notification rows. It may add columns/indexes and update appointment status definitions; it also removes the old unique index on `appointments.slot_id` so cancelled slots can be reused while appointment history remains. Take a verified backup and test the migration on an isolated copy before any deployment. Do not run migration or restore commands against production as part of a defense demo.
+The migration checks for schema changes and retains existing appointment, student, medical-record, and notification rows. It creates the additive `appointment_reminders` table without changing existing notification history; confirmed appointments are synchronized by the reminder worker. Staff scheduling adds nullable contact numbers, a defaulted staff position, the `staff_schedules` table, and a nullable `time_slots.schedule_id` reference; existing profiles and slots are retained. The migration also adds appointment intake and remark fields when missing, may add other columns/indexes or update appointment status definitions, and removes the old unique index on `appointments.slot_id` so cancelled slots can be reused while appointment history remains. Take a verified backup and test the migration on an isolated copy before any deployment. Do not run migration or restore commands against production as part of a defense demo.
 
 ## Safe connection check
 

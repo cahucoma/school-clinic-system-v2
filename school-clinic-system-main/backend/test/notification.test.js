@@ -5,9 +5,12 @@ const notificationController = require('../controllers/notificationController');
 const {
     NOTIFICATION_TYPES,
     createNotification,
-    notifyActiveAdmins,
+    notifyActiveAdminsOfAppointmentRequest,
 } = require('../services/notificationService');
-const { sendUpcomingAppointmentReminders } = require('../services/appointmentReminder');
+const {
+    formatManilaDateTime,
+    sendUpcomingAppointmentReminders,
+} = require('../services/appointmentReminder');
 
 function createResponse() {
     return {
@@ -28,31 +31,36 @@ function createResponse() {
     };
 }
 
-test('notification history is scoped to the authenticated student and administrator', async () => {
+test('notification history is scoped independently to each authenticated user', async () => {
     const originalQuery = pool.query;
     const queryUsers = [];
     pool.query = async (sql, params) => {
         queryUsers.push(params[0]);
-        if (sql.includes('COUNT(*)')) return [[{ unread_count: 2 }], []];
+        if (sql.includes('COUNT(*)')) return [[{ unread_count: params[0] === 31 ? 1 : 0 }], []];
         return [[{
-            notification_id: params[0],
+            notification_id: 100 + params[0],
             type: 'appointment_requested',
-            message: 'A new appointment request needs review.',
+            message: `Private appointment notification for user ${params[0]}.`,
             is_read: 0,
         }], []];
     };
 
     try {
-        for (const user of [{ userId: 31, role: 'student' }, { userId: 74, role: 'admin' }]) {
+        for (const user of [
+            { userId: 31, role: 'student' },
+            { userId: 32, role: 'student' },
+            { userId: 74, role: 'admin' },
+        ]) {
             const response = createResponse();
             await notificationController.getNotifications({ user, query: {} }, response);
             assert.equal(response.statusCode, null);
-            assert.equal(response.body.notifications[0].notification_id, user.userId);
+            assert.equal(response.body.notifications[0].notification_id, 100 + user.userId);
+            assert.match(response.body.notifications[0].message, new RegExp(String(user.userId)));
             assert.equal('user_id' in response.body.notifications[0], false);
-            assert.equal(response.body.unreadCount, 2);
+            assert.equal(response.body.unreadCount, user.userId === 31 ? 1 : 0);
             assert.equal(response.headers['Cache-Control'], 'no-store');
         }
-        assert.deepEqual(queryUsers, [31, 31, 74, 74]);
+        assert.deepEqual(queryUsers, [31, 31, 32, 32, 74, 74]);
     } finally {
         pool.query = originalQuery;
     }
@@ -117,6 +125,36 @@ test('mark-as-read cannot update another user notification and is idempotent for
     }
 });
 
+test('students cannot mark another students notification as read in either direction', async () => {
+    const originalQuery = pool.query;
+    const owners = new Map([[81, 31], [82, 32]]);
+    const calls = [];
+    pool.query = async (sql, params) => {
+        calls.push({ sql, params });
+        if (sql.includes('UPDATE notifications')) return [{ affectedRows: 0 }, []];
+        return owners.get(params[0]) === params[1]
+            ? [[{ notification_id: params[0] }], []]
+            : [[], []];
+    };
+
+    try {
+        for (const [userId, notificationId] of [[31, 82], [32, 81]]) {
+            const response = createResponse();
+            await notificationController.markAsRead({
+                params: { id: String(notificationId) },
+                user: { userId, role: 'student' },
+            }, response);
+            assert.equal(response.statusCode, 404);
+        }
+        assert.deepEqual(calls.map(({ params }) => params), [
+            [82, 31], [82, 31],
+            [81, 32], [81, 32],
+        ]);
+    } finally {
+        pool.query = originalQuery;
+    }
+});
+
 test('notification routes allow the authenticated user roles and expose no user-id lookup', () => {
     const router = require('../routes/notificationRoutes');
     const guards = router.stack.filter((layer) => !layer.route);
@@ -141,6 +179,7 @@ test('notification routes allow the authenticated user roles and expose no user-
 test('notification writes use an idempotency key and target active administrators', async () => {
     const insertedKeys = new Set();
     const insertedUsers = [];
+    const insertedTypes = [];
     const connection = {
         async query(sql, params) {
             if (sql.includes("WHERE role = 'admin'")) {
@@ -149,13 +188,14 @@ test('notification writes use an idempotency key and target active administrator
             assert.match(sql, /ON DUPLICATE KEY UPDATE/);
             const dedupeKey = params[4];
             insertedUsers.push(params[0]);
+            insertedTypes.push(params[2]);
             insertedKeys.add(dedupeKey);
             return [{ affectedRows: 1 }, []];
         },
     };
     const event = {
         appointmentId: 900,
-        type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+        type: NOTIFICATION_TYPES.APPOINTMENT_CANCELLED,
         message: 'A new appointment request needs review.',
         dedupeKey: 'appointment:900:requested',
     };
@@ -163,28 +203,45 @@ test('notification writes use an idempotency key and target active administrator
     await createNotification(connection, {
         userId: 31,
         appointmentId: event.appointmentId,
-        type: event.type,
+        type: NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
         message: 'Your clinic appointment request has been submitted.',
         dedupeKey: 'appointment:900:requested:user:31',
     });
-    await notifyActiveAdmins(connection, event);
-    await notifyActiveAdmins(connection, event);
+    await notifyActiveAdminsOfAppointmentRequest(connection, event);
+    await notifyActiveAdminsOfAppointmentRequest(connection, event);
     assert.deepEqual(insertedUsers, [31, 74, 75, 74, 75]);
     assert.equal(insertedKeys.size, 3);
     assert.equal([...insertedKeys].every((key) => key.startsWith('appointment:900:requested:user:')), true);
+    assert.deepEqual(insertedTypes, [
+        NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+        NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+        NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+        NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+        NOTIFICATION_TYPES.APPOINTMENT_REQUESTED,
+    ]);
 });
 
-test('appointment reminders are stored once per confirmed appointment and slot', async () => {
-    let statement = '';
+test('appointment reminders use Manila-local times and persist a one-day schedule', async () => {
+    const calls = [];
     const connection = {
-        async query(sql) {
-            statement = sql;
-            return [{ affectedRows: 1 }, []];
+        async query(sql, params = []) {
+            calls.push({ sql, params });
+            if (sql.includes('INSERT INTO notifications')) return [{ affectedRows: 1 }, []];
+            return [{ affectedRows: 0 }, []];
         },
     };
-    assert.equal(await sendUpcomingAppointmentReminders(connection), 1);
-    assert.match(statement, /a\.status = 'confirmed'/);
-    assert.match(statement, /INTERVAL 24 HOUR/);
-    assert.match(statement, /ON DUPLICATE KEY UPDATE/);
-    assert.match(statement, /t\.slot_id/);
+    const runAt = new Date('2026-12-16T08:42:50.000Z');
+
+    assert.equal(formatManilaDateTime(runAt), '2026-12-16 16:42:50');
+    assert.equal(await sendUpcomingAppointmentReminders(connection, runAt), 1);
+    assert.equal(calls.length, 4);
+    assert.match(calls[0].sql, /DATE_SUB\(TIMESTAMP\(t\.slot_date, t\.start_time\), INTERVAL 1 DAY\)/);
+    assert.match(calls[0].sql, /ON DUPLICATE KEY UPDATE/);
+    assert.deepEqual(calls[0].params, ['2026-12-16 16:42:50']);
+    assert.match(calls[2].sql, /r\.reminder_at <= \?/);
+    assert.match(calls[2].sql, /a\.status = 'confirmed'/);
+    assert.match(calls[2].sql, /Asia\/Manila time/);
+    assert.match(calls[2].sql, /ON DUPLICATE KEY UPDATE/);
+    assert.deepEqual(calls[2].params, ['2026-12-16 16:42:50', '2026-12-16 16:42:50']);
+    assert.match(calls[3].sql, /SET r\.status = 'sent'/);
 });

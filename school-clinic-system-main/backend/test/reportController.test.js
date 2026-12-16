@@ -49,15 +49,6 @@ test('report calculations match aggregate database results without returning pat
                 cancelled: '1',
             }], []];
         }
-        if (sql.includes('AS totalVisits')) {
-            return [[{
-                totalVisits: '6',
-                uniqueStudents: '4',
-                oneVisitStudents: '2',
-                twoToThreeVisitStudents: '1',
-                fourPlusVisitStudents: '1',
-            }], []];
-        }
         return [[], []];
     };
 
@@ -76,20 +67,52 @@ test('report calculations match aggregate database results without returning pat
             cancelledAppointments: 1,
             rejectedAppointments: 1,
         });
-        assert.deepEqual(response.body.studentVisits, {
-            totalVisits: 6,
-            uniqueStudents: 4,
-            oneVisitStudents: 2,
-            twoToThreeVisitStudents: 1,
-            fourPlusVisitStudents: 1,
-        });
+        assert.equal('studentVisits' in response.body, false);
         assert.equal(response.body.trends[0].total, 10);
+        assert.equal(
+            response.body.trends[0].pending
+                + response.body.trends[0].confirmed
+                + response.body.trends[0].completed
+                + response.body.trends[0].cancelled
+                + response.body.trends[0].rejected,
+            response.body.trends[0].total
+        );
         assert.equal(response.body.statusBreakdown.reduce((sum, item) => sum + item.count, 0), 10);
         assert.equal(response.body.reasonReport.available, false);
         assert.equal(JSON.stringify(response.body).includes('student_id'), false);
         assert.equal(JSON.stringify(response.body).includes('student_number'), false);
         assert.equal(databaseQueries.every(({ sql }) => !/\breason\b|medical_records/i.test(sql)), true);
         assert.equal(response.headers['Cache-Control'], 'no-store');
+        assert.equal(databaseQueries.some(({ sql }) => /totalVisits|visit_count/.test(sql)), false);
+    } finally {
+        pool.query = originalQuery;
+    }
+});
+
+test('reports fail clearly rather than returning totals that omit appointments without a valid status', async () => {
+    const originalQuery = pool.query;
+    pool.query = async (sql) => {
+        if (sql.includes('registered_students')) return [[{ registered_students: 120 }], []];
+        if (sql.includes('GROUP BY period')) return [[], []];
+        if (sql.includes('AS total,') && sql.includes('FROM appointments')) {
+            return [[{
+                total: 3,
+                pending: 1,
+                confirmed: 1,
+                completed: 0,
+                cancelled: 0,
+                rejected: 0,
+            }], []];
+        }
+        return [[], []];
+    };
+    try {
+        const response = createResponse();
+        await reportController.getReports({
+            query: { from: '2026-11-01', to: '2026-11-30', period: 'monthly', status: 'all' },
+        }, response);
+        assert.equal(response.statusCode, 500);
+        assert.equal(response.body.message, 'Unable to generate appointment reports.');
     } finally {
         pool.query = originalQuery;
     }
@@ -152,20 +175,21 @@ test('PDF and XLSX exports contain the aggregate totals returned by report queri
             { status: 'completed', count: 3 },
             { status: 'cancelled', count: 1 },
         ],
-        studentVisits: {
-            totalVisits: 6,
-            uniqueStudents: 4,
-            oneVisitStudents: 2,
-            twoToThreeVisitStudents: 1,
-            fourPlusVisitStudents: 1,
-        },
         reasonReport: { message: 'Sensitive free-text visit reasons excluded.' },
     };
 
     const sheets = buildReportSheets(report);
+    assert.equal(sheets.length, 3);
     assert.deepEqual(sheets[0].rows[5], ['Total appointments', 10]);
     assert.deepEqual(sheets[1].rows[1], ['2026-11', 10, 2, 3, 1, 3, 1]);
-    assert.deepEqual(sheets[3].rows[1], ['Completed clinic visits', 6]);
+    assert.deepEqual(sheets[2].rows.slice(1), [
+        ['Pending', 2],
+        ['Approved', 3],
+        ['Rejected', 1],
+        ['Completed', 3],
+        ['Cancelled', 1],
+    ]);
+    assert.equal(JSON.stringify(sheets).toLowerCase().includes('student visit'), false);
 
     const xlsx = createXlsxBlob(report);
     assert.equal(xlsx.type, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

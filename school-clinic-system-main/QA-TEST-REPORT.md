@@ -10,14 +10,14 @@
 |---|---|---|
 | Frontend production build | PASS | `npm run build` succeeded. |
 | Frontend lint | PASS | `npm run lint` succeeded. |
-| Backend automated tests | PASS | `npm test`: 38 tests passed, 0 failed. Includes auth middleware, role guards, record authorization, CSRF, notifications, reports/exports, and input validation. |
+| Backend automated tests | PASS | `npm test`: 47 tests passed, 0 failed. Includes auth middleware, role guards, record authorization, CSRF, notifications, reports/exports, appointment intake persistence, overlap protection, approval conflict handling, and rejection remarks. |
 | Backend dependency audit | PASS | `npm audit --omit=dev`: 0 known vulnerabilities. |
 | Frontend dependency audit | PASS | `npm audit --omit=dev`: 0 known vulnerabilities. |
 | Database connectivity | PASS (smoke only) | Configured MySQL pool successfully ran `SELECT 1`; TCP port 3306 was reachable. No schema/migration or data-query workflow was exercised. |
 | API reachability | PASS (smoke only) | Local API root returned HTTP 200. This does not prove all current-source API routes or database workflows work end-to-end. |
 | Authentication | PARTIAL | Unit coverage verifies HS256-only tokens, current auth version, bearer-token rejection, rate-limiter route wiring, and CSRF cookie/header rules. Full registration/login/password-change HTTP flow against an isolated DB was not run. |
 | Role permissions | PARTIAL | Automated tests verify staff-only medical record routes, admin-only reporting routes, and denied roles. Full browser role switching with separate accounts was not run. |
-| Appointment workflow | PARTIAL | State-transition and controller/unit coverage exist. Booking → approval → reschedule → cancellation was not run end-to-end because it writes persistent appointment data. |
+| Appointment workflow | PARTIAL | Mocked controller tests cover booking with optional intake details, overlap rejection, approval conflict handling, and persisted rejection remarks. Booking → approval → reschedule → cancellation was not run end-to-end against MySQL because it writes persistent appointment data. |
 | Medical-record permissions | PASS (automated, mocked) | Test proves another provider receives 404 and no record update/audit insert occurs; student/admin role guards are tested. No real medical data was used. |
 | Notifications | PASS (automated, mocked) | Tests cover owner-scoped history/read operations, deduplication, recipients, and reminders. No live multi-account workflow was run. |
 | Reports and exports | PASS (automated fixtures) | Tests verify calculations and PDF/XLSX totals; admin route restrictions and minimized report fields are covered. |

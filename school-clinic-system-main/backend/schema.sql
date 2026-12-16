@@ -32,20 +32,43 @@ CREATE TABLE IF NOT EXISTS staff (
     user_id INT NOT NULL,
     first_name VARCHAR(100) NOT NULL,
     last_name VARCHAR(100) NOT NULL,
+    contact_number VARCHAR(20),
+    position VARCHAR(50) NOT NULL DEFAULT 'Clinic Staff',
     specialization VARCHAR(150),
     room_number VARCHAR(20),
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+-- 4. Recurring Staff Work Schedules (ISO weekday: Monday=1, Sunday=7)
+CREATE TABLE IF NOT EXISTS staff_schedules (
+    schedule_id INT AUTO_INCREMENT PRIMARY KEY,
+    staff_id INT NOT NULL,
+    day_of_week TINYINT UNSIGNED NOT NULL,
+    start_time TIME NOT NULL,
+    end_time TIME NOT NULL,
+    break_start TIME NULL,
+    break_end TIME NULL,
+    effective_date DATE NOT NULL,
+    notes TEXT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (staff_id) REFERENCES staff(staff_id) ON DELETE CASCADE,
+    CONSTRAINT uq_staff_schedules_staff_day UNIQUE (staff_id, day_of_week),
+    INDEX idx_staff_schedules_effective (day_of_week, effective_date, is_active)
 );
 
 -- 4. Time Slots Table (Clinic Availability Schedule)
 CREATE TABLE IF NOT EXISTS time_slots (
     slot_id INT AUTO_INCREMENT PRIMARY KEY,
     staff_id INT NOT NULL,
+    schedule_id INT NULL,
     slot_date DATE NOT NULL,
     start_time TIME NOT NULL,
     end_time TIME NOT NULL,
     is_booked BOOLEAN DEFAULT FALSE,
     FOREIGN KEY (staff_id) REFERENCES staff(staff_id) ON DELETE CASCADE,
+    FOREIGN KEY (schedule_id) REFERENCES staff_schedules(schedule_id) ON DELETE SET NULL,
     CONSTRAINT unique_staff_slot UNIQUE (staff_id, slot_date, start_time)
 );
 
@@ -55,11 +78,27 @@ CREATE TABLE IF NOT EXISTS appointments (
     student_id INT NOT NULL,
     slot_id INT NOT NULL,
     reason TEXT NOT NULL,
+    symptoms TEXT NULL,
+    additional_notes TEXT NULL,
+    admin_remarks TEXT NULL,
     status ENUM('pending', 'confirmed', 'rejected', 'cancelled', 'completed') DEFAULT 'pending',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (student_id) REFERENCES students(student_id) ON DELETE CASCADE,
     FOREIGN KEY (slot_id) REFERENCES time_slots(slot_id) ON DELETE RESTRICT,
     INDEX idx_appointments_slot_id (slot_id)
+);
+
+CREATE TABLE IF NOT EXISTS appointment_reminders (
+    reminder_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    appointment_id INT NOT NULL,
+    reminder_at DATETIME NOT NULL,
+    status ENUM('pending', 'sent', 'cancelled') NOT NULL DEFAULT 'pending',
+    sent_at DATETIME NULL DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_appointment_reminders_appointment UNIQUE (appointment_id),
+    FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id) ON DELETE CASCADE,
+    INDEX idx_appointment_reminders_due (status, reminder_at)
 );
 
 -- 6. Medical Records Table

@@ -53,19 +53,40 @@ For existing databases, back up and test the additive migrations on an isolated 
 
 Run backend tests with `npm test`. The MCP server is a separate stdio process configured through the workspace MCP settings; its query tool is read-only, row-limited, and rejects medical-record/audit tables. Medical records are also excluded from its table preview and description tools.
 
+### Student appointment booking
+
+The student dashboard uses these authenticated, student-only appointment endpoints:
+
+- `GET /api/appointments/slots` returns future available times; `includeUnavailable=true` also returns occupied times without student or appointment details.
+- `POST /api/appointments/slots/materialize` prepares date-specific slots from recurring staff schedules for the selected date; it is idempotent and accepts `{ "date": "YYYY-MM-DD" }`.
+- `POST /api/appointments/book` accepts `slotId`, a required `reason`, and optional `symptoms` and `additionalNotes`.
+- `GET /api/appointments/me` returns only the signed-in student's appointments, including their intake details and clinic remarks.
+- `PUT /api/appointments/:id/cancel` cancels an appointment owned by the signed-in student.
+- `POST /api/appointments/:id/reschedule-request` submits an available time for admin review.
+
+Booking and rescheduling recheck availability, operating hours, staff schedule rules, and overlapping student/staff appointments inside database transactions. Recurring schedules use the clinic's configured appointment duration; slots that overlap a configured break are omitted. The admin status endpoint requires a rejection reason when setting an appointment to `rejected`; `confirmed` remains the stored status for appointments displayed as **Approved**.
+
 ### Administrator appointment schedule
 
 The admin-only schedule UI uses these protected endpoints:
 
 - `GET /api/admin/appointments` accepts optional `from`, `to`, `status`, and `search` filters.
 - `GET /api/admin/schedules?from=YYYY-MM-DD&to=YYYY-MM-DD` lists clinic availability and the latest appointment associated with each slot (maximum range: one year).
+- `POST /api/admin/schedules/materialize` prepares date-specific availability from recurring staff schedules for an admin-selected date range.
 - `POST /api/admin/schedules` creates a future staff schedule after checking date/time validity and overlap.
-- `GET /api/admin/staff` lists providers for schedule creation.
+- `GET /api/admin/staff` lists staff; optional `search` and `status=active|inactive|all` filters are supported.
+- `POST /api/admin/staff` creates a staff login and profile; `PUT /api/admin/staff/:id` updates profile data without changing the staff role.
+- `GET /api/admin/staff-schedules?staffId=...`, `POST /api/admin/staff-schedules`, `PUT /api/admin/staff-schedules/:id`, and `DELETE /api/admin/staff-schedules/:id` manage weekly recurring schedules. Each staff member may have one schedule per ISO weekday; removal deactivates the schedule and preserves appointments and generated slot history.
+- `GET /api/appointments/staff-schedules` returns only the authenticated staff member's active recurring schedules.
 - `PUT /api/admin/appointments/:id/status` handles valid approval, rejection, cancellation, and completion transitions.
 - `PUT /api/admin/appointments/:id/reschedule` moves an active appointment only to an available future slot.
 - `GET /api/admin/appointments/:id/history` returns recorded admin status changes and reschedules.
 
-Rescheduling and status changes run transactionally, notify the student, and append an `appointment_history` record.
+Rescheduling and status changes run transactionally, notify the student, and append an `appointment_history` record. Rejection remarks are stored on the appointment and returned to its student.
+
+### Staff management and recurring schedules
+
+Only administrators can create staff profiles and assign schedules. Staff positions (`Doctor`, `Nurse`, or `Clinic Staff`) are profile attributes; authentication roles remain `staff` and do not grant administrator permissions. A weekly schedule repeats from its effective date until edited or deactivated. The unique staff/weekday constraint prevents duplicate or overlapping weekly schedules. Student availability requests explicitly materialize real `time_slots` rows for the selected date; these rows reference the recurring schedule, so schedule edits/deactivation and booking transactions are checked server-side.
 
 ### Confidential medical records
 
@@ -85,6 +106,6 @@ Security-sensitive account and clinic-setting changes are recorded in `security_
 
 ### In-app notifications
 
-Notification writes use the same transaction as the appointment change that caused them. Each event is stored per recipient with a stable unique deduplication key; existing notification rows are preserved by the additive migration. New appointment requests and reschedule requests notify active administrators, while students receive appointment approval, rejection, cancellation, rescheduling, completion, and reschedule-decision updates. Staff receive new-request and cancellation notices. Confirmed visits within 24 hours receive a student reminder through a 15-minute server-side scheduler; database uniqueness prevents duplicate reminders across retries or multiple server instances.
+Notification writes use the same transaction as the appointment change that caused them. Each event is stored per recipient with a stable unique deduplication key; existing notification rows are preserved. Only successfully submitted student appointment requests create new administrator notifications; these include the student name and number, appointment date/time, assigned staff, and submission time, but no visit reason or symptoms. Cancellations, reschedule requests, schedule changes, and account updates do not create administrator notifications. Students receive appointment approval, rejection, cancellation, rescheduling, completion, and reschedule-decision updates. Staff receive new-request and cancellation notices. Each confirmed appointment has a persistent reminder scheduled for exactly one day before its clinic-local start time (Asia/Manila). A one-minute server-side worker sends due reminders once; rescheduling updates a pending reminder, while cancellation, rejection, or completion cancels pending delivery. Existing reminder notifications remain in history.
 
 The shared in-app notification center is available to student, staff, and administrator accounts. `GET /api/notifications/me` returns the authenticated user's unread count and a paginated history (`limit` up to 100 and optional `beforeId` cursor); `PUT /api/notifications/:id/read` marks one owned item as read; `POST /api/notifications/me/read-all` marks only that account's items as read. Responses are not cacheable, and there is no endpoint for reading another user's notification list. Email delivery is not configured or supported; no email credentials are required.

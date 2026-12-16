@@ -7,6 +7,7 @@ const REPORT_PERIODS = {
     weekly: "DATE_FORMAT(DATE_SUB(t.slot_date, INTERVAL WEEKDAY(t.slot_date) DAY), '%Y-%m-%d')",
     monthly: "DATE_FORMAT(t.slot_date, '%Y-%m')",
 };
+const APPOINTMENT_STATUS_KEYS = ['pending', 'confirmed', 'completed', 'cancelled', 'rejected'];
 
 function isValidReportRange(from, to) {
     if (!isValidIsoDate(from) || !isValidIsoDate(to) || from > to) return false;
@@ -18,17 +19,26 @@ function count(value) {
     return Number(value || 0);
 }
 
+function getStatusCounts(row) {
+    return Object.fromEntries(APPOINTMENT_STATUS_KEYS.map((status) => [status, count(row[status])]));
+}
+
+function sumStatusCounts(statusCounts) {
+    return APPOINTMENT_STATUS_KEYS.reduce((total, status) => total + statusCounts[status], 0);
+}
+
+function assertReportTotalMatchesStatuses(total, statusCounts) {
+    if (count(total) !== sumStatusCounts(statusCounts)) {
+        throw new Error('Appointment report contains records without a recognized status.');
+    }
+}
+
 function buildReportSummary(appointmentRow, registeredStudents) {
-    const statusCounts = {
-        pending: count(appointmentRow.pending),
-        confirmed: count(appointmentRow.confirmed),
-        rejected: count(appointmentRow.rejected),
-        completed: count(appointmentRow.completed),
-        cancelled: count(appointmentRow.cancelled),
-    };
+    const statusCounts = getStatusCounts(appointmentRow);
+    assertReportTotalMatchesStatuses(appointmentRow.total, statusCounts);
     return {
         registeredStudents: count(registeredStudents),
-        totalAppointments: count(appointmentRow.total),
+        totalAppointments: sumStatusCounts(statusCounts),
         pendingAppointments: statusCounts.pending,
         approvedAppointments: statusCounts.confirmed,
         completedAppointments: statusCounts.completed,
@@ -57,7 +67,7 @@ exports.getReports = async (req, res) => {
     }
 
     try {
-        const [studentResult, summaryResult, trendResult, visitsResult] = await Promise.all([
+        const [studentResult, summaryResult, trendResult] = await Promise.all([
             pool.query('SELECT COUNT(*) AS registered_students FROM students'),
             pool.query(`
                 SELECT COUNT(*) AS total,
@@ -84,26 +94,20 @@ exports.getReports = async (req, res) => {
                 GROUP BY period
                 ORDER BY period
             `, trendParams),
-            pool.query(`
-                SELECT COALESCE(SUM(visits.visit_count), 0) AS totalVisits,
-                       COUNT(*) AS uniqueStudents,
-                       COALESCE(SUM(visits.visit_count = 1), 0) AS oneVisitStudents,
-                       COALESCE(SUM(visits.visit_count BETWEEN 2 AND 3), 0) AS twoToThreeVisitStudents,
-                       COALESCE(SUM(visits.visit_count >= 4), 0) AS fourPlusVisitStudents
-                FROM (
-                    SELECT a.student_id, COUNT(*) AS visit_count
-                    FROM appointments a
-                    JOIN time_slots t ON t.slot_id = a.slot_id
-                    WHERE a.status = 'completed' AND t.slot_date BETWEEN ? AND ?
-                    GROUP BY a.student_id
-                ) AS visits
-            `, [from, to]),
         ]);
         const [studentRows] = studentResult;
         const [summaryRows] = summaryResult;
         const [trendRows] = trendResult;
-        const [visitRows] = visitsResult;
         const summary = buildReportSummary(summaryRows[0], studentRows[0].registered_students);
+        const trends = trendRows.map((row) => {
+            const statusCounts = getStatusCounts(row);
+            assertReportTotalMatchesStatuses(row.total, statusCounts);
+            return {
+                period: row.period,
+                total: sumStatusCounts(statusCounts),
+                ...statusCounts,
+            };
+        });
 
         return res.json({
             filters: { from, to, period, status },
@@ -116,26 +120,11 @@ exports.getReports = async (req, res) => {
                 cancelledAppointments: summary.cancelledAppointments,
                 rejectedAppointments: summary.rejectedAppointments,
             },
-            trends: trendRows.map((row) => ({
-                period: row.period,
-                total: count(row.total),
-                pending: count(row.pending),
-                confirmed: count(row.confirmed),
-                rejected: count(row.rejected),
-                completed: count(row.completed),
-                cancelled: count(row.cancelled),
-            })),
+            trends,
             statusBreakdown: Object.entries(summary.statusCounts).map(([key, value]) => ({
                 status: key,
                 count: value,
             })),
-            studentVisits: {
-                totalVisits: count(visitRows[0].totalVisits),
-                uniqueStudents: count(visitRows[0].uniqueStudents),
-                oneVisitStudents: count(visitRows[0].oneVisitStudents),
-                twoToThreeVisitStudents: count(visitRows[0].twoToThreeVisitStudents),
-                fourPlusVisitStudents: count(visitRows[0].fourPlusVisitStudents),
-            },
             reasonReport: {
                 available: false,
                 message: 'Visit reasons are free text and may contain sensitive health details, so they are excluded from aggregate reports.',

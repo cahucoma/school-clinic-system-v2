@@ -216,6 +216,34 @@ async function migrate() {
             `);
         }
 
+        const [appointmentColumns] = await pool.query('SHOW COLUMNS FROM appointments');
+        const appointmentColumnNames = appointmentColumns.map((column) => column.Field);
+        const appointmentAdditions = [
+            ['symptoms', 'TEXT NULL'],
+            ['additional_notes', 'TEXT NULL'],
+            ['admin_remarks', 'TEXT NULL'],
+        ];
+        for (const [columnName, definition] of appointmentAdditions) {
+            if (!appointmentColumnNames.includes(columnName)) {
+                await pool.query(`ALTER TABLE appointments ADD COLUMN ${columnName} ${definition}`);
+            }
+        }
+
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS appointment_reminders (
+                reminder_id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                appointment_id INT NOT NULL,
+                reminder_at DATETIME NOT NULL,
+                status ENUM('pending', 'sent', 'cancelled') NOT NULL DEFAULT 'pending',
+                sent_at DATETIME NULL DEFAULT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_appointment_reminders_appointment UNIQUE (appointment_id),
+                FOREIGN KEY (appointment_id) REFERENCES appointments(appointment_id) ON DELETE CASCADE,
+                INDEX idx_appointment_reminders_due (status, reminder_at)
+            )
+        `);
+
         await pool.query(`
             CREATE TABLE IF NOT EXISTS clinic_settings (
                 setting_key VARCHAR(50) PRIMARY KEY,
@@ -232,6 +260,56 @@ async function migrate() {
                 ('appointment_duration_minutes', '30'),
                 ('max_daily_appointments', '50')
         `);
+        const [staffColumns] = await pool.query('SHOW COLUMNS FROM staff');
+        const staffColumnNames = staffColumns.map((column) => column.Field);
+        if (!staffColumnNames.includes('contact_number')) {
+            await pool.query('ALTER TABLE staff ADD COLUMN contact_number VARCHAR(20) NULL AFTER last_name');
+        }
+        if (!staffColumnNames.includes('position')) {
+            await pool.query("ALTER TABLE staff ADD COLUMN position VARCHAR(50) NOT NULL DEFAULT 'Clinic Staff' AFTER contact_number");
+        }
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS staff_schedules (
+                schedule_id INT AUTO_INCREMENT PRIMARY KEY,
+                staff_id INT NOT NULL,
+                day_of_week TINYINT UNSIGNED NOT NULL,
+                start_time TIME NOT NULL,
+                end_time TIME NOT NULL,
+                break_start TIME NULL,
+                break_end TIME NULL,
+                effective_date DATE NOT NULL,
+                notes TEXT NULL,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                FOREIGN KEY (staff_id) REFERENCES staff(staff_id) ON DELETE CASCADE,
+                CONSTRAINT uq_staff_schedules_staff_day UNIQUE (staff_id, day_of_week),
+                INDEX idx_staff_schedules_effective (day_of_week, effective_date, is_active)
+            )
+        `);
+        const [timeSlotColumns] = await pool.query('SHOW COLUMNS FROM time_slots');
+        if (!timeSlotColumns.some((column) => column.Field === 'schedule_id')) {
+            await pool.query('ALTER TABLE time_slots ADD COLUMN schedule_id INT NULL AFTER staff_id');
+        }
+        const [timeSlotIndexes] = await pool.query('SHOW INDEX FROM time_slots');
+        if (!timeSlotIndexes.some((index) => index.Key_name === 'idx_time_slots_schedule')) {
+            await pool.query('CREATE INDEX idx_time_slots_schedule ON time_slots (schedule_id)');
+        }
+        const [timeSlotConstraints] = await pool.query(`
+            SELECT CONSTRAINT_NAME
+            FROM information_schema.KEY_COLUMN_USAGE
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'time_slots'
+              AND COLUMN_NAME = 'schedule_id'
+              AND REFERENCED_TABLE_NAME = 'staff_schedules'
+        `);
+        if (!timeSlotConstraints.length) {
+            await pool.query(`
+                ALTER TABLE time_slots
+                ADD CONSTRAINT fk_time_slots_staff_schedule
+                FOREIGN KEY (schedule_id) REFERENCES staff_schedules(schedule_id) ON DELETE SET NULL
+            `);
+        }
         await pool.query(`
             CREATE TABLE IF NOT EXISTS reschedule_requests (
                 request_id INT AUTO_INCREMENT PRIMARY KEY,

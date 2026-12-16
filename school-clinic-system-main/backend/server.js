@@ -50,6 +50,12 @@ app.use('/api/students', studentRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/upload', uploadRoutes);
 
+app.use('/api', (req, res) => {
+    res.status(404).json({
+        message: 'Clinic API endpoint not found. Confirm the frontend and backend versions match and restart the backend after route changes.',
+    });
+});
+
 app.get('/', (req, res) => {
     res.send('School Clinic API is running');
 });

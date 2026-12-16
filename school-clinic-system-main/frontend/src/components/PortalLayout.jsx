@@ -18,6 +18,7 @@ const navigation = {
         { to: '/admin/appointments', label: 'Appointment schedule', icon: IconCalendarEvent },
         { to: '/admin/reports', label: 'Reports & analytics', icon: IconChartBar },
         { to: '/admin/accounts', label: 'User management', icon: IconUsers },
+        { to: '/admin/staff', label: 'Staff & schedules', icon: IconStethoscope },
     ],
     staff: [
         { to: '/staff-dashboard', label: 'Appointments', icon: IconCalendarEvent, end: true },
@@ -82,9 +83,12 @@ export default function PortalLayout({ children }) {
                 </nav>
 
                 <div className="mt-auto space-y-3">
-                    <div className="portal-notification-row flex items-center justify-between rounded-xl border px-3 py-2">
-                        <span className="text-sm font-medium">Notifications</span>
-                        <NotificationCenter />
+                    <div className="portal-notification-row flex min-h-16 items-center justify-between rounded-xl border px-3 py-2.5 shadow-sm">
+                        <span className="min-w-0">
+                            <span className="block text-sm font-semibold">Notifications</span>
+                            <span className="portal-caption block text-xs">Updates &amp; reminders</span>
+                        </span>
+                        <NotificationCenter key={user?.userId || 'anonymous'} />
                     </div>
                     <div className="portal-sidebar-actions flex items-center gap-2">
                         <ThemeToggle compact />
@@ -110,7 +114,7 @@ export default function PortalLayout({ children }) {
                         <span className="truncate">CampusCare</span>
                     </NavLink>
                     <div className="flex shrink-0 items-center gap-1">
-                        <NotificationCenter />
+                        <NotificationCenter key={user?.userId || 'anonymous'} />
                         <ThemeToggle compact />
                         <button
                             type="button"

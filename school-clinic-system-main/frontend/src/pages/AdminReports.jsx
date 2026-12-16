@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    Bar,
-    BarChart,
     CartesianGrid,
     Cell,
     Legend,
@@ -32,7 +30,6 @@ const STATUS_COLORS = {
     completed: '#3b82f6',
     cancelled: '#64748b',
 };
-const VISIT_COLORS = ['#2563eb', '#8b5cf6', '#0d9488'];
 
 function localDateValue(date) {
     const year = date.getFullYear();
@@ -69,6 +66,7 @@ const metricCards = [
     { key: 'approvedAppointments', label: 'Approved', valueClass: 'text-emerald-700' },
     { key: 'completedAppointments', label: 'Completed', valueClass: 'text-sky-700' },
     { key: 'cancelledAppointments', label: 'Cancelled', valueClass: 'text-slate-700' },
+    { key: 'rejectedAppointments', label: 'Rejected', valueClass: 'text-rose-700' },
 ];
 
 const statusNames = Object.fromEntries(STATUS_OPTIONS.map(({ value, label }) => [value, label]));
@@ -77,6 +75,7 @@ statusNames.rejected = 'Rejected';
 export default function AdminReports() {
     const initialFilters = useMemo(getDefaultFilters, []);
     const [filters, setFilters] = useState(initialFilters);
+    const [appliedFilters, setAppliedFilters] = useState(initialFilters);
     const [report, setReport] = useState(null);
     const [search, setSearch] = useState('');
     const [loading, setLoading] = useState(false);
@@ -89,6 +88,7 @@ export default function AdminReports() {
         try {
             const response = await api.get('/admin/reports', { params: nextFilters });
             setReport(response.data);
+            setAppliedFilters(nextFilters);
         } catch (requestError) {
             setError(requestError.response?.data?.message || 'Unable to load reports.');
         } finally {
@@ -99,6 +99,18 @@ export default function AdminReports() {
     useEffect(() => {
         loadReport(initialFilters);
     }, [initialFilters, loadReport]);
+
+    useEffect(() => {
+        const refreshVisibleReport = () => {
+            if (document.visibilityState === 'visible') loadReport(appliedFilters);
+        };
+        window.addEventListener('focus', refreshVisibleReport);
+        document.addEventListener('visibilitychange', refreshVisibleReport);
+        return () => {
+            window.removeEventListener('focus', refreshVisibleReport);
+            document.removeEventListener('visibilitychange', refreshVisibleReport);
+        };
+    }, [appliedFilters, loadReport]);
 
     const filteredTrends = useMemo(() => {
         if (!report) return [];
@@ -118,11 +130,6 @@ export default function AdminReports() {
         period: row.period,
         appointments: report.filters.status === 'all' ? row.total : row[report.filters.status],
     }));
-    const visitChartData = report ? [
-        { name: '1 visit', value: report.studentVisits.oneVisitStudents },
-        { name: '2-3 visits', value: report.studentVisits.twoToThreeVisitStudents },
-        { name: '4+ visits', value: report.studentVisits.fourPlusVisitStudents },
-    ] : [];
     const exportReport = report ? {
         ...report,
         trends: filteredTrends,
@@ -304,27 +311,7 @@ export default function AdminReports() {
                         </article>
                     </section>
 
-                    <section className="grid gap-6 xl:grid-cols-2">
-                        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                            <h2 className="mb-1 font-semibold text-slate-800">Student clinic visit statistics</h2>
-                            <p className="mb-4 text-xs text-slate-500">
-                                {report.studentVisits.totalVisits.toLocaleString()} completed visits across {report.studentVisits.uniqueStudents.toLocaleString()} students
-                            </p>
-                            <div className="h-64">
-                                <ResponsiveContainer width="100%" height="100%">
-                                    <BarChart data={visitChartData}>
-                                        <CartesianGrid strokeDasharray="3 3" />
-                                        <XAxis dataKey="name" />
-                                        <YAxis allowDecimals={false} />
-                                        <Tooltip />
-                                        <Bar dataKey="value" name="Students" radius={[8, 8, 0, 0]}>
-                                            {visitChartData.map((item, index) => <Cell key={item.name} fill={VISIT_COLORS[index]} />)}
-                                        </Bar>
-                                    </BarChart>
-                                </ResponsiveContainer>
-                            </div>
-                        </article>
-
+                    <section>
                         <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                             <h2 className="mb-1 font-semibold text-slate-800">Period breakdown</h2>
                             <p className="mb-4 text-xs text-slate-500">Search filters period labels and status names. No student-level details are included.</p>
@@ -337,6 +324,8 @@ export default function AdminReports() {
                                             <th className="px-3 py-2 text-right">Pending</th>
                                             <th className="px-3 py-2 text-right">Approved</th>
                                             <th className="px-3 py-2 text-right">Completed</th>
+                                            <th className="px-3 py-2 text-right">Cancelled</th>
+                                            <th className="px-3 py-2 text-right">Rejected</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -347,9 +336,11 @@ export default function AdminReports() {
                                                 <td className="px-3 py-2 text-right">{row.pending}</td>
                                                 <td className="px-3 py-2 text-right">{row.confirmed}</td>
                                                 <td className="px-3 py-2 text-right">{row.completed}</td>
+                                                <td className="px-3 py-2 text-right">{row.cancelled}</td>
+                                                <td className="px-3 py-2 text-right">{row.rejected}</td>
                                             </tr>
                                         )) : (
-                                            <tr><td colSpan="5" className="p-6 text-center text-slate-400">No periods match the search.</td></tr>
+                                            <tr><td colSpan="7" className="p-6 text-center text-slate-400">No periods match the search.</td></tr>
                                         )}
                                     </tbody>
                                 </table>

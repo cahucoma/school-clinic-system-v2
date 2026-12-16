@@ -1,10 +1,35 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { IconCalendarEvent, IconClock, IconUser, IconStethoscope, IconSettings, IconX } from '@tabler/icons-react';
 import api from '../utils/api';
 import { useAuth } from '../context/auth';
 
+function formatAppointmentDate(value) {
+    const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
+    if (!year || !month || !day) return 'Date unavailable';
+    return new Date(year, month - 1, day).toLocaleDateString();
+}
+
+function appointmentStatusLabel(status) {
+    if (status === 'confirmed') return 'Approved';
+    return status ? status[0].toUpperCase() + status.slice(1) : 'Unknown';
+}
+
+function isUpcomingAppointment(appointment) {
+    if (!['pending', 'confirmed'].includes(appointment.status)) return false;
+    const date = String(appointment.slot_date).slice(0, 10);
+    const time = String(appointment.start_time).slice(0, 5);
+    return new Date(`${date}T${time}:00`) >= new Date();
+}
+
+function dateKey(value = new Date()) {
+    const date = new Date(value);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 const Dashboard = () => {
     const [slots, setSlots] = useState([]);
+    const [selectedSlotDate, setSelectedSlotDate] = useState(dateKey());
     const [slotsLoading, setSlotsLoading] = useState(true);
     const [slotsError, setSlotsError] = useState('');
     const [appointments, setAppointments] = useState([]);
@@ -16,10 +41,17 @@ const Dashboard = () => {
     const [profile, setProfile] = useState(null);
     const [bookingSlot, setBookingSlot] = useState(null);
     const [bookingReason, setBookingReason] = useState('');
+    const [bookingSymptoms, setBookingSymptoms] = useState('');
+    const [bookingAdditionalNotes, setBookingAdditionalNotes] = useState('');
     const [bookingLoading, setBookingLoading] = useState(false);
+    const [appointmentView, setAppointmentView] = useState('upcoming');
+    const [highlightedAppointmentId, setHighlightedAppointmentId] = useState(null);
     const [appointmentNotice, setAppointmentNotice] = useState(null);
     const [rescheduleAppointment, setRescheduleAppointment] = useState(null);
     const [rescheduleSlotId, setRescheduleSlotId] = useState('');
+    const [rescheduleDate, setRescheduleDate] = useState(dateKey());
+    const [rescheduleSlots, setRescheduleSlots] = useState([]);
+    const [rescheduleSlotsLoading, setRescheduleSlotsLoading] = useState(false);
     const [rescheduleReason, setRescheduleReason] = useState('');
     const [rescheduleLoading, setRescheduleLoading] = useState(false);
     const [rescheduleRequests, setRescheduleRequests] = useState([]);
@@ -27,10 +59,15 @@ const Dashboard = () => {
     const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
     const [passwordSaving, setPasswordSaving] = useState(false);
     const { user } = useAuth();
+    const [searchParams, setSearchParams] = useSearchParams();
     
-    const fetchSlots = async () => {
+    const fetchSlots = async (date = selectedSlotDate) => {
+        setSlotsLoading(true);
         try {
-            const response = await api.get('/appointments/slots');
+            await api.post('/appointments/slots/materialize', { date });
+            const response = await api.get('/appointments/slots', {
+                params: { date, includeUnavailable: true },
+            });
             setSlots(response.data);
             setSlotsError('');
         } catch (error) {
@@ -49,6 +86,27 @@ const Dashboard = () => {
         } catch (error) {
             console.error('Failed to fetch appointments:', error);
             setAppointmentsError(error.response?.data?.message || 'Unable to load your appointments.');
+        }
+    };
+
+    const fetchRescheduleSlots = async (date) => {
+        setRescheduleSlotsLoading(true);
+        setRescheduleSlotId('');
+        try {
+            await api.post('/appointments/slots/materialize', { date });
+            const response = await api.get('/appointments/slots', {
+                params: { date, includeUnavailable: true },
+            });
+            const available = response.data.filter((slot) => Boolean(Number(slot.is_available)));
+            setRescheduleSlots(available);
+            setRescheduleSlotId(String(available[0]?.slot_id || ''));
+        } catch (error) {
+            setAppointmentNotice({
+                type: 'error',
+                text: error.response?.data?.message || 'Unable to load available schedules.',
+            });
+        } finally {
+            setRescheduleSlotsLoading(false);
         }
     };
 
@@ -79,9 +137,42 @@ const Dashboard = () => {
         }
     }, [user?.role, user?.userId]);
 
+    useEffect(() => {
+        const appointmentId = searchParams.get('appointmentId');
+        if (!appointmentId || !/^[1-9]\d*$/.test(appointmentId)) return;
+
+        const appointment = appointments.find(
+            (item) => Number(item.appointment_id) === Number(appointmentId)
+        );
+        if (!appointment) return;
+
+        setAppointmentView(isUpcomingAppointment(appointment) ? 'upcoming' : 'history');
+        setHighlightedAppointmentId(Number(appointmentId));
+        setSearchParams((current) => {
+            const next = new URLSearchParams(current);
+            next.delete('appointmentId');
+            return next;
+        }, { replace: true });
+    }, [appointments, searchParams, setSearchParams]);
+
+    useEffect(() => {
+        if (!highlightedAppointmentId) return undefined;
+        const scrollTimer = window.setTimeout(() => {
+            document.getElementById(`student-appointment-${highlightedAppointmentId}`)
+                ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 0);
+        const clearTimer = window.setTimeout(() => setHighlightedAppointmentId(null), 4000);
+        return () => {
+            window.clearTimeout(scrollTimer);
+            window.clearTimeout(clearTimer);
+        };
+    }, [appointmentView, highlightedAppointmentId]);
+
     const handleBookSlot = async (slotId) => {
         setBookingSlot(slotId);
         setBookingReason('');
+        setBookingSymptoms('');
+        setBookingAdditionalNotes('');
         setAppointmentNotice(null);
     };
 
@@ -95,7 +186,9 @@ const Dashboard = () => {
         try {
             await api.post('/appointments/book', {
                 slotId: bookingSlot,
-                reason: bookingReason
+                reason: bookingReason,
+                symptoms: bookingSymptoms,
+                additionalNotes: bookingAdditionalNotes,
             });
             setAppointmentNotice({ type: 'success', text: 'Appointment booked successfully.' });
             setBookingSlot(null);
@@ -106,6 +199,14 @@ const Dashboard = () => {
             setBookingLoading(false);
         }
     };
+
+    const selectedDateSlots = slots.filter((slot) => slot.slot_date === selectedSlotDate);
+    const visibleAppointments = appointments.filter((appointment) => (
+        appointmentView === 'upcoming'
+            ? isUpcomingAppointment(appointment)
+            : !isUpcomingAppointment(appointment)
+    ));
+    const selectedBookingSlot = slots.find((slot) => slot.slot_id === bookingSlot);
 
     const handleCancelAppointment = async (appointmentId) => {
         if (!window.confirm('Cancel this appointment? An upcoming slot will become available to another student.')) return;
@@ -217,81 +318,137 @@ const Dashboard = () => {
                 {/* Left Column - Booking Section */}
                 <section className="lg:col-span-2 flex flex-col gap-6">
                     <div className="bg-white p-5 md:p-8 rounded-3xl shadow-sm border border-slate-100">
-                        <h2 className="text-lg md:text-xl font-semibold mb-6 flex items-center gap-2">
-                            <IconCalendarEvent className="text-blue-500" />
-                            Book an Appointment
-                        </h2>
-                        
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            {slotsLoading ? (
-                                <p className="text-slate-500" role="status">Loading available times...</p>
-                            ) : slotsError ? (
-                                <p className="text-red-600" role="alert">{slotsError}</p>
-                            ) : !Array.isArray(slots) || slots.length === 0 ? (
-                                <p className="text-slate-500">No available slots at the moment.</p>
-                            ) : slots.map((slot) => (
-                                <button 
-                                    key={slot.slot_id} 
-                                    onClick={() => handleBookSlot(slot.slot_id)}
-                                    className="p-4 rounded-2xl border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all group bg-slate-50 hover:bg-white flex justify-between items-center text-left w-full"
-                                >
-                                    <div>
-                                        <p className="font-semibold text-slate-800 mb-1">{new Date(slot.slot_date).toLocaleDateString()}</p>
-                                        <div className="flex items-center gap-2 text-sm text-slate-500 group-hover:text-blue-600 transition-colors">
-                                            <IconClock size={16} />
-                                            <span>{slot.start_time} - {slot.end_time}</span>
-                                        </div>
-                                    </div>
-                                    <div className="text-right">
-                                        <span className="text-xs font-semibold px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg group-hover:bg-blue-100 transition-colors">
-                                            {slot.staff_first_name} {slot.staff_last_name}
-                                        </span>
-                                    </div>
-                                </button>
-                            ))}
+                        <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <h2 className="text-lg md:text-xl font-semibold flex items-center gap-2">
+                                <IconCalendarEvent className="text-blue-500" />
+                                Book an Appointment
+                            </h2>
+                            <label className="text-sm font-medium text-slate-700">
+                                Select date
+                                <input
+                                    type="date"
+                                    min={dateKey()}
+                                    value={selectedSlotDate}
+                                    onChange={(event) => {
+                                        if (!event.target.value) return;
+                                        setSelectedSlotDate(event.target.value);
+                                        fetchSlots(event.target.value);
+                                    }}
+                                    className="mt-1 block w-full min-w-48 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+                                />
+                            </label>
                         </div>
+                        {slotsLoading ? (
+                            <p className="text-slate-500" role="status">Loading appointment times...</p>
+                        ) : slotsError ? (
+                            <div>
+                                <p className="text-red-600" role="alert">{slotsError}</p>
+                                <button type="button" onClick={fetchSlots} className="mt-2 text-sm font-semibold text-blue-700 hover:text-blue-800">Try again</button>
+                            </div>
+                        ) : slots.length === 0 ? (
+                            <p className="text-slate-500">No clinic schedules are available at the moment.</p>
+                        ) : selectedDateSlots.length === 0 ? (
+                            <p className="text-slate-500">There are no schedules for this date.</p>
+                        ) : (
+                            <>
+                                <div className="mb-4 flex flex-wrap gap-4 text-xs text-slate-500" aria-label="Schedule availability">
+                                    <span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-teal-500" /> Available</span>
+                                    <span className="inline-flex items-center gap-2"><i className="h-2.5 w-2.5 rounded-full bg-slate-400" /> Unavailable</span>
+                                </div>
+                                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                    {selectedDateSlots.map((slot) => {
+                                        const available = Boolean(Number(slot.is_available));
+                                        return (
+                                            <button
+                                                key={slot.slot_id}
+                                                type="button"
+                                                disabled={!available}
+                                                onClick={() => handleBookSlot(slot.slot_id)}
+                                                className={`flex w-full items-center justify-between rounded-2xl border p-4 text-left transition-all ${
+                                                    available
+                                                        ? 'group border-slate-200 bg-slate-50 hover:border-blue-400 hover:bg-white hover:shadow-md'
+                                                        : 'cursor-not-allowed border-slate-100 bg-slate-100 opacity-70'
+                                                }`}
+                                            >
+                                                <div>
+                                                    <p className="mb-1 font-semibold text-slate-800">{formatAppointmentDate(slot.slot_date)}</p>
+                                                    <div className={`flex items-center gap-2 text-sm ${available ? 'text-slate-500 group-hover:text-blue-600' : 'text-slate-500'}`}>
+                                                        <IconClock size={16} />
+                                                        <span>{slot.start_time} - {slot.end_time}</span>
+                                                    </div>
+                                                    <p className="mt-1 text-xs text-slate-500">{slot.staff_first_name} {slot.staff_last_name} · {slot.staff_position}</p>
+                                                </div>
+                                                <span className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${available ? 'bg-teal-50 text-teal-700' : 'bg-slate-200 text-slate-600'}`}>
+                                                    {available ? 'Available' : 'Unavailable'}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </>
+                        )}
                     </div>
 
                     <div className="bg-white p-5 md:p-8 rounded-3xl shadow-sm border border-slate-100">
                         <div className="flex items-center justify-between gap-3 mb-5">
                             <h2 className="text-lg md:text-xl font-semibold flex items-center gap-2">
                                 <IconClock className="text-blue-500" />
-                                My Appointments
+                                {appointmentView === 'upcoming' ? 'Upcoming appointments' : 'Appointment history'}
                             </h2>
-                            <span className="text-xs font-medium text-slate-500">{appointments.length} total</span>
+                            <div className="flex items-center gap-2">
+                                <button type="button" onClick={() => setAppointmentView('upcoming')} aria-pressed={appointmentView === 'upcoming'} className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${appointmentView === 'upcoming' ? 'bg-blue-100 text-blue-700' : 'text-slate-500 hover:bg-slate-100'}`}>Upcoming</button>
+                                <button type="button" onClick={() => setAppointmentView('history')} aria-pressed={appointmentView === 'history'} className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${appointmentView === 'history' ? 'bg-blue-100 text-blue-700' : 'text-slate-500 hover:bg-slate-100'}`}>History</button>
+                            </div>
                         </div>
                         {appointmentsError ? (
                             <p role="alert" className="text-sm text-red-600">{appointmentsError}</p>
-                        ) : appointments.length === 0 ? (
-                            <p className="text-slate-500 text-sm">Your appointment history will appear here after you book.</p>
+                        ) : visibleAppointments.length === 0 ? (
+                            <p className="text-slate-500 text-sm">{appointmentView === 'upcoming' ? 'You have no upcoming appointments.' : 'Your appointment history will appear here.'}</p>
                         ) : (
                             <div className="flex flex-col divide-y divide-slate-100">
-                                {appointments.map((appointment) => (
-                                    <div key={appointment.appointment_id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-4 first:pt-0 last:pb-0">
-                                        <div>
+                                {visibleAppointments.map((appointment) => (
+                                    <div
+                                        key={appointment.appointment_id}
+                                        id={`student-appointment-${appointment.appointment_id}`}
+                                        className={`scroll-mt-24 flex flex-col gap-3 py-4 transition-colors sm:flex-row sm:items-start sm:justify-between first:pt-0 last:pb-0 ${
+                                            highlightedAppointmentId === Number(appointment.appointment_id)
+                                                ? 'rounded-xl bg-blue-50 px-3 ring-2 ring-blue-300'
+                                                : ''
+                                        }`}
+                                    >
+                                        <div className="min-w-0">
                                             <p className="font-semibold text-slate-800">
-                                                {new Date(appointment.slot_date).toLocaleDateString()} · {appointment.start_time}
+                                                {formatAppointmentDate(appointment.slot_date)} · {appointment.start_time}
                                             </p>
                                             <p className="text-sm text-slate-500">
                                                 {appointment.staff_first_name} {appointment.staff_last_name}
                                                 {appointment.specialization ? ` · ${appointment.specialization}` : ''}
                                             </p>
-                                            <p className="text-sm text-slate-600 mt-1">{appointment.reason}</p>
+                                            <p className="text-sm text-slate-600 mt-1"><span className="font-medium">Reason:</span> {appointment.reason}</p>
+                                            {appointment.symptoms && <p className="mt-1 text-sm text-slate-600"><span className="font-medium">Symptoms:</span> {appointment.symptoms}</p>}
+                                            {appointment.additional_notes && <p className="mt-1 text-sm text-slate-600"><span className="font-medium">Additional notes:</span> {appointment.additional_notes}</p>}
+                                            {appointment.admin_remarks && (
+                                                <p className="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">
+                                                    <span className="font-semibold">Clinic remarks:</span> {appointment.admin_remarks}
+                                                </p>
+                                            )}
                                         </div>
-                                        <div className="flex items-center gap-3">
-                                            <span className={`text-xs font-semibold px-2.5 py-1 rounded-full capitalize ${
+                                        <div className="flex shrink-0 items-center gap-3">
+                                            <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
                                                 appointment.status === 'confirmed' ? 'bg-green-50 text-green-700' :
                                                 appointment.status === 'pending' ? 'bg-amber-50 text-amber-700' :
                                                 ['cancelled', 'rejected'].includes(appointment.status) ? 'bg-red-50 text-red-700' :
                                                 'bg-slate-100 text-slate-600'
-                                            }`}>{appointment.status}</span>
+                                            }`}>{appointmentStatusLabel(appointment.status)}</span>
                                             {['pending', 'confirmed'].includes(appointment.status) && (
                                                 <>
                                                     <button
                                                         type="button"
                                                         onClick={() => {
                                                             setRescheduleAppointment(appointment);
-                                                            setRescheduleSlotId('');
+                                                            const nextDate = dateKey();
+                                                            setRescheduleDate(nextDate);
+                                                            fetchRescheduleSlots(nextDate);
                                                             setRescheduleReason('');
                                                         }}
                                                         className="text-sm font-medium text-blue-600 hover:text-blue-700"
@@ -354,6 +511,12 @@ const Dashboard = () => {
                     <form onSubmit={submitBooking} className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
                         <h2 className="text-xl font-bold text-slate-800">Confirm appointment</h2>
                         <p className="mt-2 text-sm text-slate-500">Explain briefly why you need to visit the clinic.</p>
+                        {selectedBookingSlot && (
+                            <div className="mt-4 rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-900">
+                                <p className="font-semibold">{formatAppointmentDate(selectedBookingSlot.slot_date)}</p>
+                                <p>{selectedBookingSlot.start_time}–{selectedBookingSlot.end_time} · {selectedBookingSlot.staff_first_name} {selectedBookingSlot.staff_last_name}</p>
+                            </div>
+                        )}
                         <label className="mt-5 block text-sm font-medium text-slate-700">
                             Reason for visit
                             <textarea
@@ -363,6 +526,26 @@ const Dashboard = () => {
                                 onChange={(event) => setBookingReason(event.target.value)}
                                 className="mt-2 h-28 w-full resize-none rounded-xl border border-slate-200 px-4 py-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                                 placeholder="Describe your concern"
+                            />
+                        </label>
+                        <label className="mt-4 block text-sm font-medium text-slate-700">
+                            Symptoms (optional)
+                            <textarea
+                                maxLength={1000}
+                                value={bookingSymptoms}
+                                onChange={(event) => setBookingSymptoms(event.target.value)}
+                                className="mt-2 h-20 w-full resize-none rounded-xl border border-slate-200 px-4 py-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                placeholder="Add any symptoms you would like the clinic to know about"
+                            />
+                        </label>
+                        <label className="mt-4 block text-sm font-medium text-slate-700">
+                            Additional notes (optional)
+                            <textarea
+                                maxLength={2000}
+                                value={bookingAdditionalNotes}
+                                onChange={(event) => setBookingAdditionalNotes(event.target.value)}
+                                className="mt-2 h-20 w-full resize-none rounded-xl border border-slate-200 px-4 py-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                                placeholder="Any other information for the clinic"
                             />
                         </label>
                         <div className="mt-5 flex justify-end gap-3">
@@ -400,22 +583,39 @@ const Dashboard = () => {
                         <h2 className="text-xl font-bold text-slate-800">Request rescheduling</h2>
                         <label className="mt-5 block text-sm font-medium text-slate-700">
                             Available schedule
+                            <input
+                                type="date"
+                                required
+                                min={dateKey()}
+                                value={rescheduleDate}
+                                onChange={(event) => {
+                                    if (!event.target.value) return;
+                                    setRescheduleDate(event.target.value);
+                                    fetchRescheduleSlots(event.target.value);
+                                }}
+                                className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-blue-500"
+                            />
                             <select
                                 required
                                 value={rescheduleSlotId}
                                 onChange={(event) => setRescheduleSlotId(event.target.value)}
                                 className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-blue-500"
                             >
-                                <option value="">Select a date and time</option>
-                                {slots
+                                <option value="">
+                                    {rescheduleSlotsLoading ? 'Loading schedules…' : 'Select a time'}
+                                </option>
+                                {rescheduleSlots
                                     .filter((slot) => slot.slot_id !== rescheduleAppointment.slot_id)
                                     .map((slot) => (
                                         <option key={slot.slot_id} value={slot.slot_id}>
-                                            {new Date(`${slot.slot_date}T00:00:00`).toLocaleDateString()} · {slot.start_time}–{slot.end_time}
+                                            {slot.start_time}–{slot.end_time} · {slot.staff_first_name} {slot.staff_last_name} ({slot.staff_position})
                                         </option>
                                     ))}
                             </select>
                         </label>
+                        {!rescheduleSlotsLoading && rescheduleSlots.length === 0 && (
+                            <p className="mt-2 text-sm text-slate-500">No available staff schedules for this date.</p>
+                        )}
                         <label className="mt-4 block text-sm font-medium text-slate-700">
                             Reason (optional)
                             <textarea
@@ -427,7 +627,7 @@ const Dashboard = () => {
                         </label>
                         <div className="mt-5 flex justify-end gap-3">
                             <button type="button" onClick={() => setRescheduleAppointment(null)} className="rounded-xl px-4 py-2.5 font-medium text-slate-600 hover:bg-slate-100">Cancel</button>
-                            <button type="submit" disabled={rescheduleLoading || !rescheduleSlotId} className="rounded-xl bg-blue-600 px-5 py-2.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
+                            <button type="submit" disabled={rescheduleLoading || rescheduleSlotsLoading || !rescheduleSlotId} className="rounded-xl bg-blue-600 px-5 py-2.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
                                 {rescheduleLoading ? 'Submitting…' : 'Submit request'}
                             </button>
                         </div>

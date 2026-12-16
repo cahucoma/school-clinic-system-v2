@@ -1,19 +1,21 @@
 import React, { useState, useEffect } from 'react';
-import { IconCalendarEvent, IconClock, IconStethoscope, IconCheck, IconCalendarPlus, IconX, IconWand } from '@tabler/icons-react';
+import { IconCalendarEvent, IconClock, IconStethoscope, IconCheck } from '@tabler/icons-react';
 import api from '../utils/api';
 import { useAuth } from '../context/auth';
+
+function formatDate(value) {
+    const [year, month, day] = String(value).slice(0, 10).split('-').map(Number);
+    if (!year || !month || !day) return 'Date unavailable';
+    return new Date(year, month - 1, day).toLocaleDateString();
+}
 
 const StaffDashboard = () => {
     const [appointments, setAppointments] = useState([]);
     const [openSlots, setOpenSlots] = useState([]);
     const [selectedApt, setSelectedApt] = useState(null);
+    const [appointmentDetails, setAppointmentDetails] = useState(null);
+    const [weeklySchedules, setWeeklySchedules] = useState([]);
     
-    // Add Slot Form State
-    const [showAddSlot, setShowAddSlot] = useState(false);
-    const [newSlot, setNewSlot] = useState({
-        slotDate: '', startTime: '', endTime: ''
-    });
-
     // Complete Appointment State
     const [diagnosis, setDiagnosis] = useState('');
     const [prescription, setPrescription] = useState('');
@@ -24,6 +26,14 @@ const StaffDashboard = () => {
 
     const { user } = useAuth();
 
+    const now = new Date();
+    const upcomingAppointments = appointments.filter((appointment) => {
+        if (!['pending', 'confirmed'].includes(appointment.status)) return false;
+        const date = String(appointment.slot_date).slice(0, 10);
+        const time = String(appointment.start_time).slice(0, 5);
+        return new Date(`${date}T${time}:00`) >= now;
+    });
+
     const clearRecordForm = () => {
         setDiagnosis('');
         setPrescription('');
@@ -33,28 +43,16 @@ const StaffDashboard = () => {
         setTreatment('');
     };
     
-    // Quick duration helper
-    const applyDuration = (minutes) => {
-        if (!newSlot.startTime) {
-            alert("Please select a start time first!");
-            return;
-        }
-        const [hours, mins] = newSlot.startTime.split(':').map(Number);
-        const date = new Date();
-        date.setHours(hours, mins + minutes);
-        const endHours = String(date.getHours()).padStart(2, '0');
-        const endMins = String(date.getMinutes()).padStart(2, '0');
-        setNewSlot(prev => ({ ...prev, endTime: `${endHours}:${endMins}` }));
-    };
-    
     const loadData = async () => {
         try {
-            const [aptRes, slotRes] = await Promise.all([
+            const [aptRes, slotRes, scheduleRes] = await Promise.all([
                 api.get('/appointments/staff-appointments'),
-                api.get('/appointments/staff-slots')
+                api.get('/appointments/staff-slots'),
+                api.get('/appointments/staff-schedules'),
             ]);
             setAppointments(aptRes.data);
             setOpenSlots(slotRes.data);
+            setWeeklySchedules(scheduleRes.data);
         } catch (error) {
             console.error("Failed to fetch dashboard data:", error);
         }
@@ -89,19 +87,6 @@ const StaffDashboard = () => {
         }
     };
 
-    const handleAddSlot = async (e) => {
-        e.preventDefault();
-        try {
-            await api.post('/appointments/slots/add', newSlot);
-            alert("Time slot successfully added!");
-            setShowAddSlot(false);
-            setNewSlot({ slotDate: '', startTime: '', endTime: '' });
-            await loadData();
-        } catch (error) {
-            alert(error.response?.data?.message || "Failed to add time slot");
-        }
-    };
-
     const handleCancel = async (aptId) => {
         if (!window.confirm("Are you sure you want to cancel this appointment and mark yourself as busy?")) return;
         
@@ -129,15 +114,6 @@ const StaffDashboard = () => {
                 </div>
             </header>
 
-            <div className="flex justify-end">
-                <button 
-                    onClick={() => setShowAddSlot(true)}
-                    className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-6 rounded-xl shadow-sm transition-colors"
-                >
-                    + Manage Availability
-                </button>
-            </div>
-
             <main className="grid grid-cols-1 gap-8">
                 <section className="bg-white p-5 md:p-8 rounded-3xl shadow-sm border border-slate-100">
                     <h2 className="text-lg md:text-xl font-semibold mb-6 flex items-center gap-2">
@@ -145,7 +121,7 @@ const StaffDashboard = () => {
                         My Upcoming Appointments
                     </h2>
                     
-                    {!Array.isArray(appointments) || appointments.length === 0 ? (
+                    {!Array.isArray(upcomingAppointments) || upcomingAppointments.length === 0 ? (
                         <p className="text-slate-500">No appointments scheduled.</p>
                     ) : (
                         <div className="overflow-x-auto">
@@ -160,10 +136,10 @@ const StaffDashboard = () => {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {appointments.map((apt) => (
+                                    {upcomingAppointments.map((apt) => (
                                         <tr key={apt.appointment_id} className="border-b border-slate-100 hover:bg-slate-50">
                                             <td className="py-4">
-                                                <div className="font-semibold text-slate-800">{new Date(apt.slot_date).toLocaleDateString()}</div>
+                                                <div className="font-semibold text-slate-800">{formatDate(apt.slot_date)}</div>
                                                 <div className="text-xs text-slate-500 flex items-center gap-1 mt-1">
                                                     <IconClock size={12} /> {apt.start_time} - {apt.end_time}
                                                 </div>
@@ -195,8 +171,15 @@ const StaffDashboard = () => {
                                                             <IconCheck size={16} /> Complete
                                                         </button>
                                                     )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setAppointmentDetails(apt)}
+                                                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                                                    >
+                                                        Details
+                                                    </button>
                                                     {['pending', 'confirmed'].includes(apt.status) && (
-                                                        <button 
+                                                        <button
                                                             onClick={() => handleCancel(apt.appointment_id)}
                                                             className="flex items-center gap-1 text-sm bg-red-50 text-red-600 px-3 py-1.5 rounded-lg hover:bg-red-100 transition-colors"
                                                             title="Mark as busy and notify student"
@@ -227,7 +210,7 @@ const StaffDashboard = () => {
                             {openSlots.map((slot) => (
                                 <div key={slot.slot_id} className="bg-green-50 border border-green-100 p-4 rounded-2xl flex flex-col items-start gap-1">
                                     <span className="text-sm font-bold text-green-800">
-                                        {new Date(slot.slot_date).toLocaleDateString()}
+                                        {formatDate(slot.slot_date)}
                                     </span>
                                     <div className="flex items-center gap-1 text-xs font-semibold text-green-600 bg-green-100/50 px-2 py-1 rounded-md mt-1">
                                         <IconClock size={14} /> {slot.start_time} - {slot.end_time}
@@ -239,6 +222,48 @@ const StaffDashboard = () => {
                     )}
                 </section>
             </main>
+
+            <section className="rounded-3xl border border-slate-100 bg-white p-5 shadow-sm md:p-8">
+                <h2 className="mb-5 flex items-center gap-2 text-lg font-semibold">
+                    <IconCalendarEvent className="text-indigo-500" />
+                    My assigned weekly schedule
+                </h2>
+                {weeklySchedules.length === 0 ? (
+                    <p className="text-sm text-slate-500">No recurring schedule has been assigned to your account.</p>
+                ) : (
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        {weeklySchedules.map((schedule) => (
+                            <article key={schedule.schedule_id} className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4">
+                                <p className="font-semibold text-slate-800">{['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][Number(schedule.day_of_week)]}</p>
+                                <p className="mt-1 text-sm text-indigo-800">{schedule.start_time}–{schedule.end_time}</p>
+                                {schedule.break_start && <p className="mt-1 text-xs text-slate-500">Break {schedule.break_start}–{schedule.break_end}</p>}
+                                <p className="mt-2 text-xs text-slate-500">Effective {schedule.effective_date}</p>
+                                {schedule.notes && <p className="mt-2 text-sm text-slate-600">{schedule.notes}</p>}
+                            </article>
+                        ))}
+                    </div>
+                )}
+            </section>
+
+            {appointmentDetails && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+                    <section role="dialog" aria-modal="true" aria-labelledby="appointment-details-title" className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl">
+                        <h2 id="appointment-details-title" className="text-xl font-bold text-slate-900">Appointment details</h2>
+                        <dl className="mt-5 grid gap-3 text-sm">
+                            <div><dt className="font-semibold text-slate-500">Student</dt><dd className="text-slate-800">{appointmentDetails.student_first_name} {appointmentDetails.student_last_name} · {appointmentDetails.student_number}</dd></div>
+                            <div><dt className="font-semibold text-slate-500">Date and time</dt><dd className="text-slate-800">{formatDate(appointmentDetails.slot_date)} · {appointmentDetails.start_time}–{appointmentDetails.end_time}</dd></div>
+                            <div><dt className="font-semibold text-slate-500">Status</dt><dd className="capitalize text-slate-800">{appointmentDetails.status}</dd></div>
+                            <div><dt className="font-semibold text-slate-500">Reason</dt><dd className="whitespace-pre-wrap text-slate-800">{appointmentDetails.reason}</dd></div>
+                            <div><dt className="font-semibold text-slate-500">Symptoms</dt><dd className="whitespace-pre-wrap text-slate-800">{appointmentDetails.symptoms || 'Not provided'}</dd></div>
+                            <div><dt className="font-semibold text-slate-500">Additional notes</dt><dd className="whitespace-pre-wrap text-slate-800">{appointmentDetails.additional_notes || 'Not provided'}</dd></div>
+                            {appointmentDetails.admin_remarks && <div><dt className="font-semibold text-slate-500">Clinic remarks</dt><dd className="whitespace-pre-wrap text-slate-800">{appointmentDetails.admin_remarks}</dd></div>}
+                        </dl>
+                        <div className="mt-6 flex justify-end">
+                            <button type="button" onClick={() => setAppointmentDetails(null)} className="rounded-xl bg-slate-100 px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-200">Close</button>
+                        </div>
+                    </section>
+                </div>
+            )}
 
             {/* Completion Modal */}
             {selectedApt && (
@@ -317,121 +342,6 @@ const StaffDashboard = () => {
                 </div>
             )}
 
-            {/* Add Slot Modal - Enhanced Premium UI */}
-            {showAddSlot && (
-                <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-                    <div className="bg-white rounded-[2rem] w-full max-w-md shadow-2xl overflow-hidden border border-slate-100 transform transition-all">
-                        
-                        {/* Modal Header */}
-                        <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-8 text-white relative">
-                            <button 
-                                onClick={() => setShowAddSlot(false)}
-                                className="absolute top-4 right-4 p-2 bg-white/10 hover:bg-white/20 rounded-full transition-colors"
-                            >
-                                <IconX size={20} />
-                            </button>
-                            <div className="w-14 h-14 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center mb-4 shadow-inner">
-                                <IconCalendarPlus size={28} className="text-white drop-shadow-md" />
-                            </div>
-                            <h2 className="text-2xl font-bold tracking-tight">Create Availability</h2>
-                            <p className="text-blue-100 text-sm mt-1 opacity-90">Open up your schedule for students</p>
-                        </div>
-                        
-                        {/* Modal Body */}
-                        <form onSubmit={handleAddSlot} className="p-8 flex flex-col gap-6">
-                            
-                            {/* Date Picker */}
-                            <div className="group">
-                                <label className="block text-sm font-semibold text-slate-700 mb-2 transition-colors group-focus-within:text-blue-600">
-                                    Slot Date
-                                </label>
-                                <div className="relative">
-                                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                                        <IconCalendarEvent size={18} className="text-slate-400 group-focus-within:text-blue-500 transition-colors" />
-                                    </div>
-                                    <input 
-                                        required 
-                                        type="date" 
-                                        className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-700 font-medium"
-                                        value={newSlot.slotDate} 
-                                        onChange={e => setNewSlot({...newSlot, slotDate: e.target.value})} 
-                                    />
-                                </div>
-                            </div>
-                            
-                            {/* Time Pickers */}
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="group">
-                                    <label className="block text-sm font-semibold text-slate-700 mb-2 transition-colors group-focus-within:text-blue-600">Start Time</label>
-                                    <div className="relative">
-                                        <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                                            <IconClock size={16} className="text-slate-400 group-focus-within:text-blue-500 transition-colors" />
-                                        </div>
-                                        <input 
-                                            required 
-                                            type="time" 
-                                            className="w-full pl-9 pr-3 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-700 font-medium"
-                                            value={newSlot.startTime} 
-                                            onChange={e => setNewSlot({...newSlot, startTime: e.target.value})} 
-                                        />
-                                    </div>
-                                </div>
-                                <div className="group">
-                                    <label className="block text-sm font-semibold text-slate-700 mb-2 transition-colors group-focus-within:text-blue-600">End Time</label>
-                                    <div className="relative">
-                                        <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                                            <IconClock size={16} className="text-slate-400 group-focus-within:text-blue-500 transition-colors" />
-                                        </div>
-                                        <input 
-                                            required 
-                                            type="time" 
-                                            className="w-full pl-9 pr-3 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-700 font-medium"
-                                            value={newSlot.endTime} 
-                                            onChange={e => setNewSlot({...newSlot, endTime: e.target.value})} 
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Magic Duration Chips */}
-                            <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100/50">
-                                <div className="flex items-center gap-1.5 mb-3 text-xs font-semibold text-blue-600 uppercase tracking-wider">
-                                    <IconWand size={14} /> Quick Duration
-                                </div>
-                                <div className="flex gap-2">
-                                    {[15, 30, 45, 60].map((mins) => (
-                                        <button
-                                            key={mins}
-                                            type="button"
-                                            onClick={() => applyDuration(mins)}
-                                            className="flex-1 py-2 px-1 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-lg shadow-sm hover:border-blue-300 hover:text-blue-600 hover:bg-blue-50 hover:-translate-y-0.5 active:translate-y-0 transition-all"
-                                        >
-                                            {mins}m
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-
-                            {/* Actions */}
-                            <div className="flex gap-3 mt-2">
-                                <button 
-                                    type="button" 
-                                    onClick={() => setShowAddSlot(false)} 
-                                    className="flex-1 py-3.5 px-4 text-slate-700 font-semibold bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
-                                >
-                                    Cancel
-                                </button>
-                                <button 
-                                    type="submit" 
-                                    className="flex-1 py-3.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-xl shadow-md shadow-blue-500/20 transition-all hover:shadow-lg hover:shadow-blue-500/30"
-                                >
-                                    Publish Slot
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            )}
         </div>
     );
 };
