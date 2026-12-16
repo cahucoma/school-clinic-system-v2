@@ -340,6 +340,7 @@ exports.getSchedules = async (req, res) => {
             FROM time_slots t
             JOIN staff sf ON sf.staff_id = t.staff_id
             JOIN users su ON su.user_id = sf.user_id
+            LEFT JOIN staff_schedules recurring ON recurring.schedule_id = t.schedule_id
            LEFT JOIN (
     SELECT appointment_id, slot_id, student_id, status, reason,
            ROW_NUMBER() OVER (
