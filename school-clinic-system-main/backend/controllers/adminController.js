@@ -340,16 +340,15 @@ exports.getSchedules = async (req, res) => {
             FROM time_slots t
             JOIN staff sf ON sf.staff_id = t.staff_id
             JOIN users su ON su.user_id = sf.user_id
-            LEFT JOIN staff_schedules recurring ON recurring.schedule_id = t.schedule_id
-            LEFT JOIN appointments a ON a.appointment_id = (
-                SELECT a2.appointment_id
-                FROM appointments a2
-                WHERE a2.slot_id = t.slot_id
-                ORDER BY
-                    CASE WHEN a2.status IN ('pending', 'confirmed') THEN 0 ELSE 1 END,
-                    a2.appointment_id DESC
-                LIMIT 1
-            )
+           LEFT JOIN (
+    SELECT appointment_id, slot_id, student_id, status, reason,
+           ROW_NUMBER() OVER (
+               PARTITION BY slot_id
+               ORDER BY CASE WHEN status IN ('pending', 'confirmed') THEN 0 ELSE 1 END,
+                        appointment_id DESC
+           ) AS rn
+    FROM appointments
+) a ON a.slot_id = t.slot_id AND a.rn = 1
             LEFT JOIN students st ON st.student_id = a.student_id
             WHERE t.slot_date BETWEEN ? AND ?
             ORDER BY t.slot_date, t.start_time, sf.last_name
